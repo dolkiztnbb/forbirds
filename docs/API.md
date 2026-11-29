@@ -23,7 +23,8 @@
 языка используется русский. Ответы API содержат `Content-Language: en|ru`;
 коды ошибок, HTTP-статусы, `retry_after`, права и данные не меняются.
 Фронтенд отправляет язык явного выбора пользователя при каждом запросе.
-Пользовательский контент не переводится. Для обработки ошибок используйте
+Пользовательский контент не переводится автоматически (явный перевод поста —
+отдельный маршрут ниже). Для обработки ошибок используйте
 `error.code`, не текст `error.message`.
 
 Статусы: `200` успех, `201` создано, `400` неверный JSON, `401` нужен вход/неверные учётные данные, `403` нет прав/CSRF/бан, `404` нет объекта или он скрыт, `405` неподдерживаемый HTTP-метод, `409` конфликт, `413` превышен размер, `415` неверный Content-Type, `422` неверные поля, `429` лимит запросов (с `Retry-After`), `503` база ещё не установлена. Внутренние ошибки — общий `500`, детали только в серверном error log.
@@ -781,3 +782,26 @@ no unsafe automatic rollback is attempted. Crashes require manual examination.
 Private snapshot/log/state files are below `storage/site-update/`, outside public;
 no new database migration is needed for this feature. Deployment permissions,
 cron/Docker setup, OPcache requirements and recovery: **UPDATES.md**.
+
+
+## Перевод сообщения
+
+`GET /api/posts/{id}/translation?target=en|ru` — явный запрос перевода тела
+сообщения через настроенный LibreTranslate. Вход не обязателен; действуют обычные
+права на пост **и корневой пост темы**, включая режим показа
+`X-ForBirds-Public-View: 1`. Недоступный пост — `404`, до обращения к провайдеру.
+Исходный язык определяет провайдер; `Accept-Language` задаёт только язык ошибок.
+
+```json
+{"data":{"post_id":12,"target":"en","text":"Hello!"}}
+```
+
+Оригинал и вложения не изменяются; текст ответа недоверенный, отображайте его
+через `textContent`, не `innerHTML`. Ответ `no-store`, без ETag. Параметры `q`,
+`url`, `source` или ключ провайдера от клиента не используются. Перевод доступен
+также в read-only: это чтение, не публикация. Лимит — 10 запросов/IP/60 секунд,
+далее `429 rate_limited` с `Retry-After: 60`.
+
+Ошибки: `422 invalid_translation_target`, `503 translation_disabled`,
+`502 translation_unavailable`. Ошибки и диагностика провайдера скрыты.
+См. [настройку LibreTranslate](TRANSLATION.md).

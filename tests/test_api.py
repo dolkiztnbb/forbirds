@@ -128,6 +128,8 @@ class ApiTests(unittest.TestCase):
         cls.storage = Path(cls.temp.name)
         Client.fixture_storage = cls.storage
         cls.env = {**os.environ, 'FORBIRDS_UPDATES_ENABLED': '1' if getattr(cls, 'updates_enabled', False) else '0', 'FORBIRDS_STORAGE': str(cls.storage), 'FORBIRDS_SECURE_COOKIE': '0', 'FORBIRDS_POW_DIFFICULTY': '8'}
+        cls.env['FORBIRDS_TRANSLATE_URL'] = getattr(cls, 'translate_url', '')
+        cls.env['FORBIRDS_TRANSLATE_API_KEY'] = getattr(cls, 'translate_key', '')
         # Live streams must not monopolize the only development-server worker.
         cls.env.setdefault('PHP_CLI_SERVER_WORKERS', '4')
         # Unrelated browser suites may open many tabs; only the dedicated live suite holds streams.
@@ -2034,6 +2036,12 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM attachments').fetchone()[0], 0)
             self.assertEqual(db.execute('SELECT count(*) FROM posts').fetchone()[0], 0)
         db.close()
+
+    def test_translation_disabled(self):
+        topic = self.topic()
+        response = self.guest.get(f'/api/posts/{topic["post_id"]}/translation?target=en')
+        self.assertEqual(self.ok(response, 503)['error']['code'], 'translation_disabled')
+        self.assertIn('no-store', response[2]['Cache-Control'])
 
     def test_flash_player_static_isolation_and_local_runtime(self):
         response = self.guest.get('/flash-player.html')

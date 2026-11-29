@@ -121,6 +121,9 @@ final class Api
             if (preg_match('~^/api/threads/([1-9][0-9]*)$~D', $path, $m)) {
                 return $this->thread((int) $m[1]);
             }
+            if (preg_match('~^/api/posts/([1-9][0-9]{0,8})/translation$~D', $path, $m)) {
+                return $this->translatePost((int) $m[1]);
+            }
             if (preg_match('~^/api/posts/([1-9][0-9]{0,8})/location$~D', $path, $m)) {
                 return $this->postLocation((int) $m[1]);
             }
@@ -753,6 +756,21 @@ final class Api
             $params[] = $this->user['id'];
         }
         return "($condition) AND " . $this->unrestrictedSql('p');
+    }
+
+    private function translatePost(int $id): array
+    {
+        // Authorization includes the root topic and presentation-mode downgrade.
+        $post = $this->visiblePost($id);
+        $target = $_GET['target'] ?? null;
+        if (!is_string($target) || !in_array($target, ['en', 'ru'], true)) {
+            throw new ApiError(422, 'invalid_translation_target', 'Язык перевода: en или ru.');
+        }
+        $this->rateLimit('translation', 10, 60);
+        // A slow model must not hold the session lock or a database transaction.
+        session_write_close();
+        $text = (new PostTranslation($this->config))->translate($post['body'], $target);
+        return ['post_id' => $id, 'target' => $target, 'text' => $text];
     }
 
     private function postLocation(int $id): array

@@ -1,5 +1,13 @@
 // English system messages. Russian source strings are stable translation keys.
 export default {
+  "Перевести на английский": "Translate to English",
+  "Перевести на русский": "Translate to Russian",
+  "Показать оригинал": "Show original",
+  "Перевод…": "Translating…",
+  "Перевод готов.": "Translation ready.",
+  "Машинный перевод · LibreTranslate": "Machine translation · LibreTranslate",
+  "При нажатии текст передаётся настроенному сервису LibreTranslate.": "Clicking sends the text to the configured LibreTranslate service.",
+  "Сервис перевода недоступен. Повторите позже.": "Translation service unavailable. Try again later.",
   "Ссылки на сообщения: >>123. В теме нажмите номер поста, чтобы вставить ответ.": "Post references: >>123. In a topic, click a post number to insert a reply reference.",
   "Панель модерации": "Moderation console",
   "Сообщения": "Messages",

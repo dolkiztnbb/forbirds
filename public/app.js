@@ -7,6 +7,7 @@ import { startBanners } from '/banners.js';
 import { startThreadLive } from '/live-thread.js';
 import { siteUpdateUI } from '/updates.js';
 import { sectionOpen, rememberSection } from '/section-state.js';
+import { postTranslation } from '/post-translation.js';
 startBanners(document.querySelector('.banner-placeholder'));
 await initLanguage();
 
@@ -460,7 +461,8 @@ function renderPost(item, { title = '', threadLink = true, replyCount, pendingRe
   if (item.is_hidden) header.append(node('span', t('Пост скрыт'), 'post-status'));
   if (item.is_blocked) header.append(node('span', t('Пост заблокирован'), 'post-status'));
   if (staff()) header.append(moderation.postControls(item));
-  content.append(header, node('hr'), postBody(item.body));
+  const originalBody = postBody(item.body);
+  content.append(header, node('hr'), originalBody);
   if (item.attachments?.length) {
     const files = node('div', null, 'attachments');
     for (const file of item.attachments) {
@@ -553,6 +555,7 @@ function renderPost(item, { title = '', threadLink = true, replyCount, pendingRe
     if (item.user_id && item.user_id !== me.id && item.author_role !== 'admin') tools.append(button(t("Права / бан автора"), () => profile(item.user_id)));
     header.append(tools);
   }
+  if (item.body?.trim() && item.status !== 'deleted') content.append(postTranslation(item, originalBody, api));
   row.append(author, content); tbody.append(row); table.append(tbody); table.id = 'post-' + item.id;
   return table;
 }

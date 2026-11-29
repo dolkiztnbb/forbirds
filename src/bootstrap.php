@@ -4,6 +4,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/BannerRotation.php';
 require_once __DIR__ . '/PostCache.php';
+require_once __DIR__ . '/PostTranslation.php';
 require_once __DIR__ . '/ThreadEvents.php';
 require_once __DIR__ . '/SiteUpdater.php';
 require_once __DIR__ . '/AbuseIdentity.php';
@@ -26,6 +27,8 @@ require_once __DIR__ . '/Language.php';
 $storage = getenv('FORBIRDS_STORAGE') ?: dirname(__DIR__) . '/storage';
 return [
     'storage' => $storage,
+    'translate_url' => getenv('FORBIRDS_TRANSLATE_URL') ?: '',
+    'translate_key' => getenv('FORBIRDS_TRANSLATE_API_KEY') ?: '',
     'live_enabled' => getenv('FORBIRDS_LIVE_ENABLED') !== '0',
     'live_max_streams' => max(1, min(64, (int) (getenv('FORBIRDS_LIVE_MAX_STREAMS') ?: 2))),
     'updates_enabled' => getenv('FORBIRDS_UPDATES_ENABLED') === '1',

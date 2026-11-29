@@ -7,6 +7,22 @@ namespace ForBirds;
 final class Language
 {
     private const EN = [
+        'Некорректный ключ отправки.' => 'Invalid message request key.',
+        'Этот ключ отправки уже использован.' => 'This message request key has already been used.',
+        'Некорректные параметры поиска пользователей.' => 'Invalid people search parameters.',
+        'Нельзя отправить сообщение самому себе.' => 'You cannot message yourself.',
+        'Отправка этому пользователю недоступна.' => 'Messaging this user is unavailable.',
+        'Слишком много личных сообщений. Повторите позже.' => 'Too many direct messages. Try again later.',
+        'Слишком много новых диалогов. Повторите позже.' => 'Too many new conversations. Try again later.',
+        'Некорректный фильтр жалоб.' => 'Invalid report filter.',
+        'Некорректная категория жалобы.' => 'Invalid report category.',
+        'Подтвердите передачу этого сообщения модераторам.' => 'Confirm sharing this message with moderators.',
+        'Некорректный объект жалобы.' => 'Invalid report target.',
+        'Ваша жалоба на этот объект уже рассматривается.' => 'Your report about this item is already under review.',
+        'Слишком много жалоб. Повторите позже.' => 'Too many reports. Try again later.',
+        'Некорректное действие с жалобой.' => 'Invalid report action.',
+        'Добавьте ответ заявителю перед закрытием жалобы.' => 'Add a reply to the reporter before closing the report.',
+        'Жалоба уже изменена. Обновите карточку.' => 'This report has changed. Refresh its details.',
         'Перевод уже выполняется. Повторите через несколько секунд.' => 'Translation is already in progress. Try again in a few seconds.',
         'Пост изменился. Повторите перевод.' => 'The post has changed. Request its translation again.',
         'Перевод не настроен на сервере.' => 'Translation is not configured on this server.',

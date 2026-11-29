@@ -43,7 +43,7 @@ try {
     $_SESSION['csrf'] ??= bin2hex(random_bytes(32));
     $api = new Api(Database::connect($config['database']), $config);
     // Streams are bounded and watch the maintenance marker; do not hold the updater gate open.
-    if ($_SERVER['REQUEST_METHOD'] === 'GET' && preg_match('~^/api/threads/[1-9][0-9]*/events$~D', $requestPath) && isset($updateRequestLock)) {
+    if ($_SERVER['REQUEST_METHOD'] === 'GET' && preg_match('~^/api/(?:threads/[1-9][0-9]*|community)/events$~D', $requestPath) && isset($updateRequestLock)) {
         fclose($updateRequestLock);
     }
     $data = $api->dispatch($_SERVER['REQUEST_METHOD'], parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH));

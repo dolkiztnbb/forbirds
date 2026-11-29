@@ -8,6 +8,7 @@ import { startThreadLive } from '/live-thread.js';
 import { siteUpdateUI } from '/updates.js';
 import { sectionOpen, rememberSection } from '/section-state.js';
 import { postTranslation } from '/post-translation.js';
+import { communityUI } from '/community.js';
 startBanners(document.querySelector('.banner-placeholder'));
 await initLanguage();
 
@@ -31,6 +32,7 @@ privacyNotice.append(privacySummary, privacyText); document.querySelector('heade
 const signal = browserSignal();
 const moderation = moderationUI({ node, button, link, api, post: (...args) => post(...args), notify,
   refresh: async () => { await loadView(); await loadNews(); await loadSections(); }, staff, admin });
+const community = communityUI({ api, post: (...args) => post(...args), viewer: () => me, restricted: () => readOnly || !!me?.is_banned || presentation(), presentation });
 function node(tag, text, className) {
   const element = document.createElement(tag);
   if (text !== undefined && text !== null) element.textContent = text;
@@ -556,6 +558,7 @@ function renderPost(item, { title = '', threadLink = true, replyCount, pendingRe
     header.append(tools);
   }
   if (item.body?.trim() && item.status !== 'deleted') content.append(postTranslation(item, originalBody, api));
+  if (me && !presentation() && item.status !== 'deleted') content.append(community.reportButton('post', item.id));
   row.append(author, content); tbody.append(row); table.append(tbody); table.id = 'post-' + item.id;
   return table;
 }
@@ -733,7 +736,7 @@ async function loadProfile() {
   $('#profile-flag').replaceChildren(...(user.flag ? [flagBadge(user.flag)] : []));
   $('#profile-description').textContent = user.description || t("Пользователь пока ничего не рассказал о себе.");
   $('#profile-meta').textContent = t('{role} · С нами с {date}', { role: roleLabels[user.role], date: date(user.created_at) }) + (user.is_banned ? t(' · Заблокирован') : '');
-  const actions = $('#profile-actions'); actions.replaceChildren();
+  const actions = $('#profile-actions'); actions.replaceChildren(community.profileActions(user));
   if (staff()) actions.append(button(t("Права / бан пользователя"), () => profile(user.id)));
   actions.append(moderation.profileTools(user, staff() && user.id !== me.id && user.role !== 'admin' && (admin() || user.role === 'user')));
   const own = !presentation() && me?.id === user.id;
@@ -827,6 +830,7 @@ async function loadCurrentView() {
   if (document.body.dataset.page === 'index') return loadFeed();
   if (document.body.dataset.page === 'post') return loadThread();
   if (document.body.dataset.page === 'profile') return loadProfile();
+  if (document.body.dataset.page === 'community') return community.load();
   return loadDashboard();
 }
 
@@ -1063,7 +1067,7 @@ function presentationUI() {
 }
 async function main() {
   presentationUI();
-  const session = await api('/session'); me = session.user; readOnly = !!session.read_only; identityUI();
+  const session = await api('/session'); me = session.user; readOnly = !!session.read_only; identityUI(); community.navigation();
   moderation.setIdentity(!presentation() && session.privacy_enabled);
   if ($('.dashboard-nav')) moderation.navigation($('.dashboard-nav'));
   // The control page must still work while normal API endpoints are in maintenance.
@@ -1095,6 +1099,6 @@ main().catch(error => {
     hint.textContent = t('Страница недоступна в режиме показа.'); document.querySelector('header').after(hint); return;
   }
   notify(error);
-  const target = $('#feed') || $('#thread') || $('#profile-posts') || $('#dashboard-content');
+  const target = $('#feed') || $('#thread') || $('#profile-posts') || $('#dashboard-content') || $('#community-content');
   if (target) empty(target, error.message);
 });

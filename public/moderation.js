@@ -114,7 +114,7 @@ export function moderationUI({ node, button, link, api, post, notify, refresh, s
       const box = node('section', null, 'moderation-group'); box.append(node('h3', t(title)));
       const links = node('div', null, 'moderation-links');
       for (const [mode, text] of items) {
-        const control = link(t(text), '/dashboard.html?mode=' + mode);
+        const control = link(t(text), mode === 'reports' ? '/community.html?view=reports' : '/dashboard.html?mode=' + mode);
         if (mode === 'queue') control.id = 'queue-tab';
         if (mode === active) control.setAttribute('aria-current', 'page');
         links.append(control);
@@ -123,7 +123,7 @@ export function moderationUI({ node, button, link, api, post, notify, refresh, s
     };
     group('Сообщения', [['queue', 'Очередь модерации'], ['archive', 'Удалённые и отклонённые'], ['restricted', 'Скрытые и заблокированные посты']]);
     group('Ограничения', [['media-bans', 'Запреты файлов'], ['description-bans', 'Запреты описаний'], ...(admin() ? [['network-bans', 'Автоблокировки Tor/I2P'], ['identity-bans', 'Блокировки подключений']] : [])]);
-    group('Контроль', [['audit', 'Журнал модерации'], ...(admin() ? [['falseflags', 'Закрытый журнал фалзфлага'], ['updates', 'Обновление сайта']] : [])]);
+    group('Контроль', [['reports', 'Жалобы'], ['audit', 'Журнал модерации'], ...(admin() ? [['falseflags', 'Закрытый журнал фалзфлага'], ['updates', 'Обновление сайта']] : [])]);
     console.append(groups);
     if (admin()) {
       const privacy = node('div', null, 'moderation-privacy');

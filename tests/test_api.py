@@ -228,7 +228,7 @@ class ApiTests(unittest.TestCase):
 
     def setUp(self):
         with sqlite3.connect(self.storage / 'forum.sqlite') as db:
-            for table in ['falseflag_posts', 'post_reactions', 'network_ranges', 'network_write_bans', 'network_ban_events', 'description_bans', 'privacy_access', 'identity_bans', 'media_bans', 'attachments', 'posts', 'threads', 'sections', 'audit_log', 'rate_limits', 'posting_limits', 'pow_challenges']:
+            for table in ['post_translations', 'falseflag_posts', 'post_reactions', 'network_ranges', 'network_write_bans', 'network_ban_events', 'description_bans', 'privacy_access', 'identity_bans', 'media_bans', 'attachments', 'posts', 'threads', 'sections', 'audit_log', 'rate_limits', 'posting_limits', 'pow_challenges']:
                 db.execute(f'DELETE FROM {table}')
             db.execute("UPDATE users SET description = '', avatar_name = NULL, flag_file = NULL, avatar_locked = 0, description_locked = 0")
             db.execute("UPDATE users SET role = 'user', auto_approve = 0, is_banned = 0 WHERE role != 'admin'")

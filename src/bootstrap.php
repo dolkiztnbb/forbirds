@@ -5,6 +5,7 @@ require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/BannerRotation.php';
 require_once __DIR__ . '/PostCache.php';
 require_once __DIR__ . '/PostTranslation.php';
+require_once __DIR__ . '/PostTranslationCache.php';
 require_once __DIR__ . '/ThreadEvents.php';
 require_once __DIR__ . '/SiteUpdater.php';
 require_once __DIR__ . '/AbuseIdentity.php';

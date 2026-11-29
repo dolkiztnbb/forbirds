@@ -7,6 +7,8 @@ namespace ForBirds;
 final class Language
 {
     private const EN = [
+        'Перевод уже выполняется. Повторите через несколько секунд.' => 'Translation is already in progress. Try again in a few seconds.',
+        'Пост изменился. Повторите перевод.' => 'The post has changed. Request its translation again.',
         'Перевод не настроен на сервере.' => 'Translation is not configured on this server.',
         'Сервис перевода недоступен. Повторите позже.' => 'Translation service unavailable. Try again later.',
         'Язык перевода: en или ru.' => 'Translation target must be en or ru.',

@@ -802,6 +802,13 @@ cron/Docker setup, OPcache requirements and recovery: **UPDATES.md**.
 также в read-only: это чтение, не публикация. Лимит — 10 запросов/IP/60 секунд,
 далее `429 rate_limited` с `Retry-After: 60`.
 
+Готовый перевод читается из SQLite, общий для всех авторизованных на чтение
+посетителей. Ключ — пост, язык, хэш тела и URL сервиса. Права проверяются до кэша;
+изменённый текст переводится заново. Успешные результаты хранятся постоянно,
+ошибки не кэшируются. Лимит 10 запросов учитывает и cache hits. Формат JSON прежний.
+
 Ошибки: `422 invalid_translation_target`, `503 translation_disabled`,
-`502 translation_unavailable`. Ошибки и диагностика провайдера скрыты.
+`502 translation_unavailable`, `503 translation_busy` (`Retry-After: 2` при
+параллельном первом переводе), `409 translation_source_changed` (текст изменён
+во время запроса). Ошибки и диагностика провайдера скрыты.
 См. [настройку LibreTranslate](TRANSLATION.md).

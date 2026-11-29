@@ -1,6 +1,6 @@
 import { t, locale } from '/i18n.js';
 
-/** Per-post, explicit read action. Never translates automatically or persists private text. */
+/** Per-post, explicit read action. Never translates automatically or persists text in browser storage. */
 export function postTranslation(item, original, api) {
   const footer = document.createElement('div'); footer.className = 'post-translation-controls';
   const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'post-translate';
@@ -8,7 +8,7 @@ export function postTranslation(item, original, api) {
   const label = target === 'en' ? t('Перевести на английский') : t('Перевести на русский');
   toggle.textContent = label; toggle.setAttribute('aria-expanded', 'false');
   const status = document.createElement('span'); status.className = 'post-translation-status'; status.setAttribute('role', 'status');
-  const notice = document.createElement('small'); notice.textContent = t('При нажатии текст передаётся настроенному сервису LibreTranslate.');
+  const notice = document.createElement('small'); notice.textContent = t('Готовый перевод берётся из кэша; новый запрашивается у LibreTranslate.');
   const region = document.createElement('div'); region.className = 'post-translation'; region.id = 'post-translation-' + item.id; region.hidden = true; region.lang = target;
   toggle.setAttribute('aria-controls', region.id);
   original.after(region);

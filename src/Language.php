@@ -3,10 +3,13 @@ declare(strict_types=1);
 
 namespace ForBirds;
 
-/** Translates system errors only. API data and user content are never translated. */
+/** Translates system errors only. Normal API data is unchanged; explicit post translation is a separate endpoint. */
 final class Language
 {
     private const EN = [
+        'Перевод не настроен на сервере.' => 'Translation is not configured on this server.',
+        'Сервис перевода недоступен. Повторите позже.' => 'Translation service unavailable. Try again later.',
+        'Язык перевода: en или ru.' => 'Translation target must be en or ru.',
         'Некорректный режим live.' => 'Invalid live mode.',
         'Сайт обновляется. Повторите запрос позже.' => 'The site is being updated. Try again later.',
         'Подтвердите обновление сайта.' => 'Confirm the site update.',

@@ -6,7 +6,7 @@ export default {
   "Перевод…": "Translating…",
   "Перевод готов.": "Translation ready.",
   "Машинный перевод · LibreTranslate": "Machine translation · LibreTranslate",
-  "При нажатии текст передаётся настроенному сервису LibreTranslate.": "Clicking sends the text to the configured LibreTranslate service.",
+  "Готовый перевод берётся из кэша; новый запрашивается у LibreTranslate.": "Saved translations come from the cache; new ones are requested from LibreTranslate.",
   "Сервис перевода недоступен. Повторите позже.": "Translation service unavailable. Try again later.",
   "Ссылки на сообщения: >>123. В теме нажмите номер поста, чтобы вставить ответ.": "Post references: >>123. In a topic, click a post number to insert a reply reference.",
   "Панель модерации": "Moderation console",

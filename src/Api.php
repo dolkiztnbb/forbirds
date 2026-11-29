@@ -769,7 +769,12 @@ final class Api
         $this->rateLimit('translation', 10, 60);
         // A slow model must not hold the session lock or a database transaction.
         session_write_close();
-        $text = (new PostTranslation($this->config))->translate($post['body'], $target);
+        $text = (new PostTranslationCache($this->db, $this->config))->translate($post, $target);
+        // A moderation action or edit may have completed while LibreTranslate ran.
+        $current = $this->visiblePost($id);
+        if ($current['body'] !== $post['body']) {
+            throw new ApiError(409, 'translation_source_changed', 'Пост изменился. Повторите перевод.');
+        }
         return ['post_id' => $id, 'target' => $target, 'text' => $text];
     }
 

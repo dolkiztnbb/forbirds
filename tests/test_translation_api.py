@@ -1,4 +1,5 @@
 """Real PHP -> local fake LibreTranslate, with no external translation service needed."""
+import concurrent.futures
 import http.server
 import json
 import os
@@ -11,6 +12,7 @@ import test_api as base
 class Translator(http.server.BaseHTTPRequestHandler):
     calls = []
     mode = 'ok'
+    gate = None
 
     def log_message(self, *args):
         pass
@@ -18,6 +20,9 @@ class Translator(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.calls.append((self.path, payload, dict(self.headers)))
+        if self.gate is not None:
+            self.gate[0].set()
+            self.gate[1].wait(8)
         modes = {
             'ok': (200, json.dumps({'translatedText': 'Translated: ' + payload['q']}, ensure_ascii=False).encode()),
             'html': (200, b'<html>provider secret diagnostic</html>'),
@@ -59,6 +64,7 @@ class TranslationApiTests(unittest.TestCase):
     def setUp(self):
         Translator.calls.clear()
         Translator.mode = 'ok'
+        Translator.gate = None
         base.ApiTests.setUp(self)
 
     def translate(self, client, post, target='en'):
@@ -108,6 +114,64 @@ class TranslationApiTests(unittest.TestCase):
             self.ok(self.translate(self.guest, rid), 404)
         self.assertEqual(len(Translator.calls), count)
 
+    def test_cached_translation_shared_between_viewers_and_provider_outage(self):
+        topic = self.topic(body='Persistent cache test')
+        pid = topic['post_id']
+        first = self.ok(self.translate(self.guest, pid))
+        Translator.mode = 'error'
+        self.assertEqual(self.ok(self.translate(self.normal, pid)), first)
+        self.assertEqual(self.ok(self.translate(self.mod, pid)), first)
+        self.assertEqual(len(Translator.calls), 1)
+        self.ok(self.translate(self.guest, pid, 'ru'), 502)
+        Translator.mode = 'ok'
+        self.ok(self.translate(self.guest, pid, 'ru'))
+        Translator.mode = 'error'
+        self.ok(self.translate(self.guest, pid, 'ru'))
+        self.assertEqual(len(Translator.calls), 3, 'separate languages, failures are not cached')
+
+    def test_cache_never_bypasses_current_permissions(self):
+        root = self.topic()
+        reply = self.ok(self.admin.post(f'/api/threads/{root["thread_id"]}/replies', {'body': 'Cached reply'}), 201)
+        rid = reply['post_id']
+        self.ok(self.translate(self.guest, rid))
+        self.ok(self.mod.post(f'/api/posts/{rid}/restrict', {'action': 'hide', 'reason': 'cache permission test'}))
+        self.ok(self.translate(self.guest, rid), 404)
+        self.ok(self.admin.request('GET', f'/api/posts/{rid}/translation?target=en', headers={'X-ForBirds-Public-View': '1'}), 404)
+        self.ok(self.translate(self.admin, rid))
+        self.ok(self.mod.post(f'/api/posts/{rid}/restrict', {'action': 'unhide', 'reason': 'cache permission test'}))
+        self.ok(self.mod.post(f'/api/posts/{root["post_id"]}/restrict', {'action': 'block', 'reason': 'cache root permission test'}))
+        self.ok(self.translate(self.guest, rid), 404)
+        self.ok(self.translate(self.mod, rid))
+        self.assertEqual(len(Translator.calls), 1)
+        self.ok(self.mod.post(f'/api/posts/{root["post_id"]}/restrict', {'action': 'unblock', 'reason': 'cache root permission test'}))
+        self.moderate(rid, 'unapprove')
+        self.ok(self.translate(self.guest, rid), 404)
+        self.moderate(rid, 'delete')
+        self.ok(self.translate(self.guest, rid), 404)
+        self.assertEqual(len(Translator.calls), 1)
+
+    def test_concurrent_miss_calls_provider_once(self):
+        probe = subprocess.run(self.php + ['-r', "echo extension_loaded('wasm_memory_storage') ? 'wasm' : 'native';"],
+                               capture_output=True, text=True, check=True)
+        if probe.stdout == 'wasm' or self.env.get('PHP_CLI_SERVER_WORKERS') == '1':
+            self.skipTest('Concurrent HTTP workers require native PHP; deterministic lock test runs separately')
+        topic = self.topic()
+        started, release = threading.Event(), threading.Event()
+        Translator.gate = (started, release)
+        self.addCleanup(release.set)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(self.translate, self.guest, topic['post_id'])
+            try:
+                self.assertTrue(started.wait(4), 'first request reached provider')
+                response = self.translate(self.normal, topic['post_id'])
+                self.assertEqual(self.ok(response, 503)['error']['code'], 'translation_busy')
+                self.assertEqual(response[2]['Retry-After'], '2')
+            finally:
+                release.set()
+            expected = self.ok(first.result(timeout=10))
+        self.assertEqual(self.ok(self.translate(self.normal, topic['post_id'])), expected)
+        self.assertEqual(len(Translator.calls), 1)
+
     def test_invalid_targets_never_call_provider(self):
         topic = self.topic()
         for suffix in ['', '?target=de', '?target[]=en', '?target=https://example.org', '?target=EN']:
@@ -131,7 +195,7 @@ class TranslationApiTests(unittest.TestCase):
         response = self.translate(self.normal, topic['post_id'])
         self.ok(response, 429)
         self.assertEqual(response[2]['Retry-After'], '60')
-        self.assertEqual(len(Translator.calls), 10)
+        self.assertEqual(len(Translator.calls), 1)
 
     @unittest.skipUnless(os.environ.get('FORBIRDS_BROWSER') == '1', 'optional browser test')
     def test_browser_translation(self):

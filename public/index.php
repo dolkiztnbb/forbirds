@@ -65,7 +65,7 @@ try {
     if ($e->status === 405) {
         header('Allow: GET, POST');
     }
-    if ($e->status === 429) {
+    if ($e->status === 429 || ($e->retryAfter ?? 0) > 0) {
         header('Retry-After: ' . ($e->retryAfter ?? 60));
     }
     echo json_encode(['error' => ['code' => $e->errorCode, 'message' => \ForBirds\Language::error($e->getMessage()), 'retry_after' => $e->retryAfter]], JSON_UNESCAPED_UNICODE);

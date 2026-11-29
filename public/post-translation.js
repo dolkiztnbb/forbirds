@@ -8,7 +8,7 @@ export function postTranslation(item, original, api) {
   const label = target === 'en' ? t('Перевести на английский') : t('Перевести на русский');
   toggle.textContent = label; toggle.setAttribute('aria-expanded', 'false');
   const status = document.createElement('span'); status.className = 'post-translation-status'; status.setAttribute('role', 'status');
-  const notice = document.createElement('small'); notice.textContent = t('Готовый перевод берётся из кэша; новый запрашивается у LibreTranslate.');
+  const notice = document.createElement('small');
   const region = document.createElement('div'); region.className = 'post-translation'; region.id = 'post-translation-' + item.id; region.hidden = true; region.lang = target;
   toggle.setAttribute('aria-controls', region.id);
   original.after(region);

@@ -4,7 +4,7 @@ import { t, locale } from '/i18n.js';
 export function postTranslation(item, original, api) {
   const footer = document.createElement('div'); footer.className = 'post-translation-controls';
   const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'post-translate';
-  const target = locale().startsWith('ru') ? 'en' : 'ru';
+  const target = locale().startsWith('ru') ? 'ru' : 'en';
   const label = target === 'en' ? t('Перевести на английский') : t('Перевести на русский');
   toggle.textContent = label; toggle.setAttribute('aria-expanded', 'false');
   const status = document.createElement('span'); status.className = 'post-translation-status'; status.setAttribute('role', 'status');

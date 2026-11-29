@@ -29,5 +29,6 @@ class CommunityLiveTests(unittest.TestCase):
         self.ok(self.admin.post(f'/api/users/{self.ids["trusted"]}/ban', {'enabled': True}))
         kind, data = stream.next()
         self.assertEqual(kind, 'reset')
-        self.assertEqual(data, {})
+        # The shared SSE emitter encodes its empty PHP array as JSON [].
+        self.assertEqual(data, [])
         self.ok(self.trusted.get('/api/community/state'), 403)

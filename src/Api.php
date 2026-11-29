@@ -19,6 +19,7 @@ final class ApiError extends RuntimeException
 final class Api
 {
     use ModerationTools;
+    use Community;
     use Reactions;
     private NetworkAccess $network;
     private AbuseIdentity $identity;
@@ -82,6 +83,8 @@ final class Api
                     fn (): array => $this->thread((int) $match[1])
                 );
             }
+            $community = $this->communityGet($path);
+            if ($community !== null) return $community;
             $extra = $this->moderationGet($path);
             if ($extra !== null) return $extra;
             if ($path === '/api/session') {
@@ -147,6 +150,8 @@ final class Api
                 $this->attachment((int) $m[1], $m[2]);
             }
         } else {
+            $community = $this->communityPost($path);
+            if ($community !== null) return $community;
             $extra = $this->moderationPost($path);
             if ($extra !== null) return $extra;
             if (preg_match('~^/api/posts/([1-9][0-9]*)/reactions$~D', $path, $m)) return $this->react((int) $m[1]);

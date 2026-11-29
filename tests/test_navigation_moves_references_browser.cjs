@@ -21,7 +21,7 @@ const { chromium } = require('playwright-core');
     await page.locator('#auth-form button[value=login]').click();
     await page.locator('.moderation-console').waitFor();
     assert.equal(await page.locator('.moderation-group').count(), 3);
-    assert.equal(await page.locator('.moderation-links a').count(), 6);
+    assert.equal(await page.locator('.moderation-links a').count(), 7);
     assert.equal(await page.locator('.moderation-privacy').count(), 0);
     assert.ok(!(await page.locator('.dashboard-nav').innerText()).includes(' · '));
     await page.locator('#queue-tab').click();
@@ -73,7 +73,7 @@ const { chromium } = require('playwright-core');
     await page.locator('#auth-form [name=password]').fill(process.env.FORBIRDS_TEST_PASSWORD);
     await page.locator('#auth-form button[value=login]').click();
     await page.locator('.moderation-privacy #show-identity').waitFor({ timeout: 8000 }).catch(async error => { throw new Error(error.message + '\n' + JSON.stringify(errors) + '\n' + await page.locator('body').innerText()); });
-    assert.equal(await page.locator('.moderation-links a').count(), 10);
+    assert.equal(await page.locator('.moderation-links a').count(), 11);
     assert.deepEqual(dialogs, []); assert.deepEqual(errors, []);
     console.log('Moderation console, responsive layout, in-site move/cancel/error/retry, cross-page references and quote insertion: OK');
   } finally { await browser.close(); }

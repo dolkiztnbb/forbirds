@@ -10,13 +10,20 @@ const path = require('node:path');
     options = { ...options, executablePath: await packaged.executablePath(), args: packaged.args.filter(arg => arg !== '--single-process' && !arg.includes('disable-web-security') && !arg.includes('allow-running-insecure-content')) };
   }
   const browser = await chromium.launch(options);
-  const errors = [], externalRequests = [], mediaRequests = [];
+  const errors = [], externalRequests = [], mediaRequests = [], authTrace = [];
   const base = process.env.FORBIRDS_TEST_URL;
   async function page(context) {
     const p = await context.newPage();
     await p.addInitScript(() => localStorage.setItem('forbirds-language', 'ru'));
     p.on('dialog', dialog => dialog.accept());
     p.on('pageerror', e => errors.push(e.message));
+    p.on('response', async response => {
+      if (!/\/api\/(?:session|auth\/(?:login|register))$/.test(response.url())) return;
+      try {
+        const data = await response.json();
+        authTrace.push({ path: new URL(response.url()).pathname, status: response.status(), user: data.data?.user?.username, error: data.error?.code });
+      } catch {}
+    });
     p.on('request', r => { if (/\/api\/attachments\//.test(r.url())) mediaRequests.push(r.url()); if (!r.url().startsWith(base) && !r.url().startsWith('blob:')) externalRequests.push(r.url()); });
     return p;
   }
@@ -415,6 +422,13 @@ const path = require('node:path');
     await guest.locator('#notice.error').waitFor();
     assert.equal(await guest.locator('#profile').isVisible(), false);
 
+  } catch (error) {
+    console.error('Auth trace (no credentials):', authTrace, 'Page errors:', errors);
+    for (const context of browser.contexts()) for (const page of context.pages()) {
+      console.error('Page state:', page.url(), await page.locator('#notice').textContent().catch(() => null),
+        await page.locator('#auth-form').evaluate(form => ({ hidden: form.hidden, valid: form.checkValidity(), fields: [...form.elements].filter(el => el.validity && !el.validity.valid).map(el => el.name) })).catch(() => null));
+    }
+    throw error;
   } finally {
     await browser.close();
   }

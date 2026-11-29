@@ -8,6 +8,7 @@ import { startThreadLive } from '/live-thread.js';
 import { siteUpdateUI } from '/updates.js';
 import { sectionOpen, rememberSection } from '/section-state.js';
 import { postTranslation } from '/post-translation.js';
+import { communityUI } from '/community.js';
 startBanners(document.querySelector('.banner-placeholder'));
 await initLanguage();
 
@@ -19,6 +20,7 @@ const labels = { approved: t("Опубликовано"), pending: t("Ожида
 const roleLabels = { user: t("Участник"), moderator: t("Модератор"), admin: t("Администратор") };
 let viewerGeneration = 0;
 let me = null, csrf = '', sections = [], composer = null, readOnly = false, reactionEmojis = [];
+let sessionReady = null, appReady = null;
 const presentation = () => !!window.ForBirdsPresentation?.enabled;
 const staff = () => !presentation() && me && !me.is_banned && ['moderator', 'admin'].includes(me.role);
 const admin = () => staff() && me.role === 'admin';
@@ -31,6 +33,7 @@ privacyNotice.append(privacySummary, privacyText); document.querySelector('heade
 const signal = browserSignal();
 const moderation = moderationUI({ node, button, link, api, post: (...args) => post(...args), notify,
   refresh: async () => { await loadView(); await loadNews(); await loadSections(); }, staff, admin });
+const community = communityUI({ api, post: (...args) => post(...args), viewer: () => me, restricted: () => readOnly || !!me?.is_banned || presentation(), presentation });
 function node(tag, text, className) {
   const element = document.createElement(tag);
   if (text !== undefined && text !== null) element.textContent = text;
@@ -52,6 +55,8 @@ function notify(value, isError = true) {
   notice.textContent = value instanceof Error ? value.message : String(value);
 }
 async function api(path, { method = 'GET', body } = {}) {
+  // Forms can be clicked before main() receives the initial session/CSRF response.
+  if (method !== 'GET' && sessionReady) await sessionReady;
   if (method !== 'GET') postCache.clear();
   if (method !== 'GET' && presentation()) throw new Error(t('В режиме показа действия отключены.'));
   const headers = { 'Accept-Language': document.documentElement.lang };
@@ -556,6 +561,7 @@ function renderPost(item, { title = '', threadLink = true, replyCount, pendingRe
     header.append(tools);
   }
   if (item.body?.trim() && item.status !== 'deleted') content.append(postTranslation(item, originalBody, api));
+  if (me && !presentation() && item.status !== 'deleted') content.append(community.reportButton('post', item.id));
   row.append(author, content); tbody.append(row); table.append(tbody); table.id = 'post-' + item.id;
   return table;
 }
@@ -652,7 +658,8 @@ async function loadThread({ live = false } = {}) {
       moderation.setIdentity(false);
       for (const dialog of document.querySelectorAll('dialog[open]:not(#language-dialog)')) dialog.close();
       composer?.cancel();
-      const session = await api('/session'); me = session.user; csrf = session.csrf_token; readOnly = !!session.read_only;
+      sessionReady = api('/session');
+      const session = await sessionReady; me = session.user; csrf = session.csrf_token; readOnly = !!session.read_only;
       moderation.setIdentity(!presentation() && session.privacy_enabled); identityUI();
       if (composer) {
         $('#falseflag-controls').hidden = !admin(); composer.resetAttribution();
@@ -733,7 +740,7 @@ async function loadProfile() {
   $('#profile-flag').replaceChildren(...(user.flag ? [flagBadge(user.flag)] : []));
   $('#profile-description').textContent = user.description || t("Пользователь пока ничего не рассказал о себе.");
   $('#profile-meta').textContent = t('{role} · С нами с {date}', { role: roleLabels[user.role], date: date(user.created_at) }) + (user.is_banned ? t(' · Заблокирован') : '');
-  const actions = $('#profile-actions'); actions.replaceChildren();
+  const actions = $('#profile-actions'); actions.replaceChildren(community.profileActions(user));
   if (staff()) actions.append(button(t("Права / бан пользователя"), () => profile(user.id)));
   actions.append(moderation.profileTools(user, staff() && user.id !== me.id && user.role !== 'admin' && (admin() || user.role === 'user')));
   const own = !presentation() && me?.id === user.id;
@@ -827,6 +834,7 @@ async function loadCurrentView() {
   if (document.body.dataset.page === 'index') return loadFeed();
   if (document.body.dataset.page === 'post') return loadThread();
   if (document.body.dataset.page === 'profile') return loadProfile();
+  if (document.body.dataset.page === 'community') return community.load();
   return loadDashboard();
 }
 
@@ -868,7 +876,7 @@ class Composer {
     this.form.elements.title.addEventListener('input', () => this.controls());
     this.timer = setInterval(() => this.controls(), 500);
     addEventListener('pagehide', () => { this.cancel(); clearInterval(this.timer); }, { once: true });
-    this.refreshStatus().catch(e => { $('#pow-status').textContent = e.message; });
+    this.initialStatus = this.refreshStatus().catch(e => { $('#pow-status').textContent = e.message; });
   }
   async refreshStatus() {
     this.ready = false; this.controls();
@@ -1033,6 +1041,9 @@ $('#auth-form').addEventListener('submit', async event => {
   event.preventDefault(); const form = event.currentTarget;
   const buttons = [...form.querySelectorAll('button')]; buttons.forEach(b => { b.disabled = true; });
   try {
+    // Drain bootstrap reads before rotating the session cookie at login/register.
+    await appReady?.catch(() => {});
+    await composer?.initialStatus;
     await post('/auth/' + (event.submitter?.value || 'login'), Object.fromEntries(new FormData(form)));
     form.elements.password.value = ''; location.reload();
   } catch (error) { notify(error); } finally { buttons.forEach(b => { b.disabled = readOnly; }); }
@@ -1063,7 +1074,8 @@ function presentationUI() {
 }
 async function main() {
   presentationUI();
-  const session = await api('/session'); me = session.user; readOnly = !!session.read_only; identityUI();
+  sessionReady = api('/session');
+  const session = await sessionReady; me = session.user; readOnly = !!session.read_only; identityUI(); community.navigation();
   moderation.setIdentity(!presentation() && session.privacy_enabled);
   if ($('.dashboard-nav')) moderation.navigation($('.dashboard-nav'));
   // The control page must still work while normal API endpoints are in maintenance.
@@ -1089,12 +1101,13 @@ async function main() {
   document.documentElement.classList.add('presentation-ready');
   if (/^#post-[0-9]+$/.test(location.hash)) $(location.hash)?.scrollIntoView();
 }
-main().catch(error => {
+appReady = main();
+appReady.catch(error => {
   if (presentation()) {
     const hint = $('#presentation-hint') || node('p'); hint.id = 'presentation-hint';
     hint.textContent = t('Страница недоступна в режиме показа.'); document.querySelector('header').after(hint); return;
   }
   notify(error);
-  const target = $('#feed') || $('#thread') || $('#profile-posts') || $('#dashboard-content');
+  const target = $('#feed') || $('#thread') || $('#profile-posts') || $('#dashboard-content') || $('#community-content');
   if (target) empty(target, error.message);
 });

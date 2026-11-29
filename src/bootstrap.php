@@ -15,6 +15,7 @@ require_once __DIR__ . '/ModerationTools.php';
 require_once __DIR__ . '/NetworkAccess.php';
 require_once __DIR__ . '/ReactionCatalog.php';
 require_once __DIR__ . '/Reactions.php';
+require_once __DIR__ . '/Community.php';
 require_once __DIR__ . '/Api.php';
 require_once __DIR__ . '/ImagePreview.php';
 require_once __DIR__ . '/MediaFile.php';

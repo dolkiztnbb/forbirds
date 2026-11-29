@@ -20,6 +20,7 @@ const labels = { approved: t("Опубликовано"), pending: t("Ожида
 const roleLabels = { user: t("Участник"), moderator: t("Модератор"), admin: t("Администратор") };
 let viewerGeneration = 0;
 let me = null, csrf = '', sections = [], composer = null, readOnly = false, reactionEmojis = [];
+let sessionReady = null, appReady = null;
 const presentation = () => !!window.ForBirdsPresentation?.enabled;
 const staff = () => !presentation() && me && !me.is_banned && ['moderator', 'admin'].includes(me.role);
 const admin = () => staff() && me.role === 'admin';
@@ -54,6 +55,8 @@ function notify(value, isError = true) {
   notice.textContent = value instanceof Error ? value.message : String(value);
 }
 async function api(path, { method = 'GET', body } = {}) {
+  // Forms can be clicked before main() receives the initial session/CSRF response.
+  if (method !== 'GET' && sessionReady) await sessionReady;
   if (method !== 'GET') postCache.clear();
   if (method !== 'GET' && presentation()) throw new Error(t('В режиме показа действия отключены.'));
   const headers = { 'Accept-Language': document.documentElement.lang };
@@ -655,7 +658,8 @@ async function loadThread({ live = false } = {}) {
       moderation.setIdentity(false);
       for (const dialog of document.querySelectorAll('dialog[open]:not(#language-dialog)')) dialog.close();
       composer?.cancel();
-      const session = await api('/session'); me = session.user; csrf = session.csrf_token; readOnly = !!session.read_only;
+      sessionReady = api('/session');
+      const session = await sessionReady; me = session.user; csrf = session.csrf_token; readOnly = !!session.read_only;
       moderation.setIdentity(!presentation() && session.privacy_enabled); identityUI();
       if (composer) {
         $('#falseflag-controls').hidden = !admin(); composer.resetAttribution();
@@ -872,7 +876,7 @@ class Composer {
     this.form.elements.title.addEventListener('input', () => this.controls());
     this.timer = setInterval(() => this.controls(), 500);
     addEventListener('pagehide', () => { this.cancel(); clearInterval(this.timer); }, { once: true });
-    this.refreshStatus().catch(e => { $('#pow-status').textContent = e.message; });
+    this.initialStatus = this.refreshStatus().catch(e => { $('#pow-status').textContent = e.message; });
   }
   async refreshStatus() {
     this.ready = false; this.controls();
@@ -1037,6 +1041,9 @@ $('#auth-form').addEventListener('submit', async event => {
   event.preventDefault(); const form = event.currentTarget;
   const buttons = [...form.querySelectorAll('button')]; buttons.forEach(b => { b.disabled = true; });
   try {
+    // Drain bootstrap reads before rotating the session cookie at login/register.
+    await appReady?.catch(() => {});
+    await composer?.initialStatus;
     await post('/auth/' + (event.submitter?.value || 'login'), Object.fromEntries(new FormData(form)));
     form.elements.password.value = ''; location.reload();
   } catch (error) { notify(error); } finally { buttons.forEach(b => { b.disabled = readOnly; }); }
@@ -1067,7 +1074,8 @@ function presentationUI() {
 }
 async function main() {
   presentationUI();
-  const session = await api('/session'); me = session.user; readOnly = !!session.read_only; identityUI(); community.navigation();
+  sessionReady = api('/session');
+  const session = await sessionReady; me = session.user; readOnly = !!session.read_only; identityUI(); community.navigation();
   moderation.setIdentity(!presentation() && session.privacy_enabled);
   if ($('.dashboard-nav')) moderation.navigation($('.dashboard-nav'));
   // The control page must still work while normal API endpoints are in maintenance.
@@ -1093,7 +1101,8 @@ async function main() {
   document.documentElement.classList.add('presentation-ready');
   if (/^#post-[0-9]+$/.test(location.hash)) $(location.hash)?.scrollIntoView();
 }
-main().catch(error => {
+appReady = main();
+appReady.catch(error => {
   if (presentation()) {
     const hint = $('#presentation-hint') || node('p'); hint.id = 'presentation-hint';
     hint.textContent = t('Страница недоступна в режиме показа.'); document.querySelector('header').after(hint); return;

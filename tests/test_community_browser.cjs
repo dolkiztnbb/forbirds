@@ -13,14 +13,43 @@ const { chromium } = require('playwright-core');
     const ctx = await browser.newContext();
     await ctx.addInitScript(() => { if (!localStorage.getItem('forbirds-language')) localStorage.setItem('forbirds-language', 'en'); });
     const page = await ctx.newPage();
+    const authTrace = [];
+    page.on('response', async response => {
+      if (!/\/api\/(?:session|auth\/login)$/.test(response.url())) return;
+      try {
+        const data = await response.json();
+        // Deliberately omit tokens, credentials and cookies from CI diagnostics.
+        authTrace.push({ path: new URL(response.url()).pathname, status: response.status(), user: data.data?.user?.id, error: data.error?.code });
+      } catch { /* The response may be interrupted by navigation. */ }
+    });
     page.on('pageerror', e => errors.push(e.message));
     page.on('dialog', async d => { dialogs.push(d.type()); await d.dismiss(); });
     if (name) {
+      let releaseSession, releaseBootstrap, sawLogin = false, bootstrapStarted;
+      const hold = new Promise(resolve => { releaseSession = resolve; });
+      const bootstrapHold = new Promise(resolve => { releaseBootstrap = resolve; });
+      const bootstrapRequest = new Promise(resolve => { bootstrapStarted = resolve; });
+      if (name === 'normal') {
+        let first = true;
+        await ctx.route('**/api/session', async route => { if (first) { first = false; await hold; } await route.continue(); });
+        await ctx.route('**/api/reactions', async route => { bootstrapStarted(); await bootstrapHold; await route.continue(); });
+        page.on('request', request => { if (request.url().endsWith('/api/auth/login')) sawLogin = true; });
+      }
       await page.goto(base + '/community.html?view=messages');
       await page.locator('#auth-form [name=username]').fill(name);
       await page.locator('#auth-form [name=password]').fill(process.env.FORBIRDS_TEST_PASSWORD);
       await page.locator('#auth-form button[value=login]').click();
-      await page.locator('#account-name').getByRole('link', { name, exact: true }).waitFor();
+      if (name === 'normal') {
+        await page.waitForTimeout(100);
+        assert.equal(sawLogin, false, 'login must wait for initial session/CSRF');
+        releaseSession();
+        await bootstrapRequest;
+        await page.waitForTimeout(100);
+        assert.equal(sawLogin, false, 'login must drain bootstrap reads before rotating the session');
+        releaseBootstrap();
+      }
+      try { await page.locator('#account-name').getByRole('link', { name, exact: true }).waitFor(); }
+      catch (error) { console.error('Login diagnostics:', name, await page.locator('#notice').textContent(), errors, authTrace); throw error; }
     }
     return page;
   }

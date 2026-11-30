@@ -65,8 +65,9 @@ export function moderationUI({ node, button, link, api, post, notify, refresh, s
     return button(t('Переместить'), async () => openMoveDialog(item, { node, button, api, post, notify, refresh }));
   }
   function profileTools(user, canManage, after = refresh) {
+    // Return no visible UI, including the legend, when this target is not manageable.
+    if (!staff() || !canManage) return document.createDocumentFragment();
     const tools = panel('Модерация профиля', 'profile-moderation');
-    if (!canManage) return tools;
     const actions = [
       ['avatar_delete', t('Удалить аватарку пользователя')],
       ['avatar_hashban', t('Запретить аватарку и похожие изображения')],

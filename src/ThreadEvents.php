@@ -31,7 +31,7 @@ final class ThreadEvents
         ini_set('session.use_cookies', '0');
         ini_set('session.cache_limiter', '');
         ini_set('zlib.output_compression', '0');
-        set_time_limit(25);
+        set_time_limit(($this->config['live_duration'] ?? 20) + 5);
         header('Content-Type: text/event-stream; charset=utf-8');
         header('Cache-Control: no-store');
         header('X-Accel-Buffering: no');
@@ -47,7 +47,7 @@ final class ThreadEvents
             $emit('change', ['version' => $version, 'scope' => $initial['live_scope']]);
             $start = microtime(true); $heartbeat = $start;
             do {
-                usleep(500000);
+                usleep(($this->config['live_check_ms'] ?? 500) * 1000);
                 if (connection_aborted()) break;
                 clearstatcache(true, $this->config['storage'] . '/site-update/maintenance');
                 if (is_file($this->config['storage'] . '/site-update/maintenance')) { $emit('maintenance'); break; }
@@ -59,8 +59,8 @@ final class ThreadEvents
                     $hash = self::version($data);
                     if ($hash !== $version) { $version = $hash; $emit('change', ['version' => $hash, 'scope' => $data['live_scope']]); }
                 }
-                if (microtime(true) - $heartbeat >= 5) { echo ": keep-alive\n\n"; flush(); $heartbeat = microtime(true); }
-            } while (microtime(true) - $start < 20);
+                if (microtime(true) - $heartbeat >= ($this->config['live_heartbeat'] ?? 5)) { echo ": keep-alive\n\n"; flush(); $heartbeat = microtime(true); }
+            } while (microtime(true) - $start < ($this->config['live_duration'] ?? 20));
         } catch (ApiError) { $emit('gone'); }
         catch (Throwable) { $emit('unavailable'); }
         finally { fclose($lease); }

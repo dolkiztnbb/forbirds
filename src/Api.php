@@ -59,7 +59,7 @@ final class Api
             }
             $this->network->assertWritable();
             $this->input = $this->readInput();
-            $this->rateLimit('write', 120, 60);
+            $this->rateLimit('write');
             if (!$this->isStaff() && !in_array($path, ['/api/auth/login', '/api/auth/logout'], true)) $this->identity->assertAllowed();
             if ($this->user && $this->user['is_banned'] && $path !== '/api/auth/logout') {
                 throw new ApiError(403, 'banned', 'Аккаунт заблокирован.');
@@ -77,6 +77,7 @@ final class Api
                             session_id($sessionId);
                             if (!session_start(['read_and_close' => true])) throw new RuntimeException('Cannot read stream session.');
                         }
+                        AuthSession::expire();
                         $this->user = !$public && isset($_SESSION['user_id']) ? $this->one('SELECT * FROM users WHERE id=?', [$_SESSION['user_id']]) : null;
                         return hash('sha256', json_encode([$this->user, $public ? false : $this->privacyEnabled()], JSON_THROW_ON_ERROR));
                     },
@@ -88,7 +89,7 @@ final class Api
             $extra = $this->moderationGet($path);
             if ($extra !== null) return $extra;
             if ($path === '/api/session') {
-                return ['csrf_token' => $_SESSION['csrf'], 'user' => $this->publicUser($this->user, true), 'privacy_enabled' => $this->privacyEnabled(), 'read_only' => $this->network->readOnly()];
+                return ['csrf_token' => $_SESSION['csrf'], 'user' => $this->publicUser($this->user, true), 'privacy_enabled' => $this->privacyEnabled(), 'read_only' => $this->network->readOnly(), 'settings' => $this->publicSettings()];
             }
             if ($path === '/api/posting-status') {
                 return (new PostingGuard($this->db, $this->config, $this->user))->status();
@@ -156,7 +157,7 @@ final class Api
             if ($extra !== null) return $extra;
             if (preg_match('~^/api/posts/([1-9][0-9]*)/reactions$~D', $path, $m)) return $this->react((int) $m[1]);
             if ($path === '/api/pow/challenge') {
-                $this->rateLimit('pow', 20, 60);
+                $this->rateLimit('pow');
                 return (new PostingGuard($this->db, $this->config, $this->user))->issue();
             }
             if ($path === '/api/auth/register') {
@@ -232,7 +233,7 @@ final class Api
 
     private function register(): array
     {
-        $this->rateLimit('register', 5, 3600);
+        $this->rateLimit('register');
         $username = $this->text('username', 3, 32);
         if (!preg_match('/\A[a-zA-Z0-9_]+\z/', $username)) {
             $this->invalid('Имя: латинские буквы, цифры и _.');
@@ -255,7 +256,7 @@ final class Api
 
     private function login(): array
     {
-        $this->rateLimit('login', 10, 900);
+        $this->rateLimit('login');
         $username = $this->text('username', 1, 32);
         $password = $this->password();
         $user = $this->one('SELECT * FROM users WHERE username = ?', [$username]);
@@ -277,8 +278,7 @@ final class Api
 
     private function startLogin(int $id): void
     {
-        session_regenerate_id(true);
-        $_SESSION = ['user_id' => $id, 'csrf' => bin2hex(random_bytes(32))];
+        AuthSession::login($id, $this->config['session_lifetime']);
         $this->user = $this->one('SELECT * FROM users WHERE id = ?', [$id]);
     }
 
@@ -319,7 +319,7 @@ final class Api
     {
         $actor = $this->requireUser();
         $description = array_key_exists('description', $this->input)
-            ? $this->text('description', 0, 4000) : null;
+            ? $this->text('description', 0, $this->config['description_max']) : null;
         $flag = null;
         $changeFlag = array_key_exists('flag_file', $this->input);
         if ($changeFlag) {
@@ -340,7 +340,7 @@ final class Api
         }
         $previews = new ImagePreview($this->config['storage'], 'avatars');
         if ($file && ($file['error'] ?? null) !== UPLOAD_ERR_NO_FILE) {
-            $this->rateLimit('avatar', 10, 60);
+            $this->rateLimit('avatar');
             if (!is_int($file['error'] ?? null) || $file['error'] !== UPLOAD_ERR_OK
                 || !is_string($file['tmp_name'] ?? null) || !is_uploaded_file($file['tmp_name'])) {
                 $this->invalid('Не удалось загрузить аватарку. Выберите один файл.');
@@ -349,8 +349,8 @@ final class Api
                 $this->invalid('Нельзя одновременно загрузить и удалить аватарку.');
             }
             $size = filesize($file['tmp_name']);
-            if ($size < 1 || $size > 2 * 1024 * 1024) {
-                throw new ApiError(413, 'avatar_too_large', 'Аватарка должна быть не больше 2 МиБ.');
+            if ($size < 1 || $size > $this->config['avatar_max_bytes']) {
+                throw new ApiError(413, 'avatar_too_large', $this->config['avatar_max_bytes'] === 2097152 ? 'Аватарка должна быть не больше 2 МиБ.' : 'Аватарка: не более ' . $this->config['avatar_max_bytes'] . ' байт.');
             }
             $mime = (new \finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
             if (!ImagePreview::isImage($mime)) {
@@ -473,8 +473,8 @@ final class Api
         if (!preg_match('/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/', $slug)) {
             $this->invalid('slug: строчные латинские буквы, цифры и дефисы.');
         }
-        $title = $this->text('title', 1, 200);
-        $description = $this->text('description', 0, 4000, '');
+        $title = $this->text('title', 1, $this->config['title_max']);
+        $description = $this->text('description', 0, $this->config['description_max'], '');
         return $this->transaction(function () use ($actor, $slug, $title, $description) {
             if ($this->one('SELECT id FROM sections WHERE slug = ?', [$slug])) {
                 throw new ApiError(409, 'slug_taken', 'Такой раздел уже существует.');
@@ -557,9 +557,9 @@ final class Api
 
     private function createPost(?int $threadId): array
     {
-        $this->rateLimit('post', 10, 60);
-        $body = $this->text('body', 1, 50000);
-        $title = $threadId === null ? $this->text('title', 1, 200) : null;
+        $this->rateLimit('post');
+        $body = $this->text('body', 1, $this->config['post_body_max']);
+        $title = $threadId === null ? $this->text('title', 1, $this->config['title_max']) : null;
         $sectionId = $threadId === null ? $this->positiveInt($this->input['section_id'] ?? null) : null;
         $news = $this->boolean('is_news', false);
         $featured = $this->boolean('is_featured', false);
@@ -741,8 +741,8 @@ final class Api
             if (!$section) {
                 $this->notFound();
             }
-            $title = $this->text('title', 1, 200, $section['title']);
-            $description = $this->text('description', 0, 4000, $section['description']);
+            $title = $this->text('title', 1, $this->config['title_max'], $section['title']);
+            $description = $this->text('description', 0, $this->config['description_max'], $section['description']);
             $archived = (int) $this->boolean('is_archived', (bool) $section['is_archived']);
             $this->run('UPDATE sections SET title = ?, description = ?, is_archived = ? WHERE id = ?', [$title, $description, $archived, $id]);
             $this->audit($actor['id'], 'section.settings', 'section', $id, ['is_archived' => $archived]);
@@ -771,7 +771,7 @@ final class Api
         if (!is_string($target) || !in_array($target, ['en', 'ru'], true)) {
             throw new ApiError(422, 'invalid_translation_target', 'Язык перевода: en или ru.');
         }
-        $this->rateLimit('translation', 10, 60);
+        $this->rateLimit('translation');
         // A slow model must not hold the session lock or a database transaction.
         session_write_close();
         $text = (new PostTranslationCache($this->db, $this->config))->translate($post, $target);
@@ -862,8 +862,9 @@ final class Api
             $this->invalid('Используйте поле files[].');
         }
         $input = $_FILES['files'];
-        if (count($input['name']) > 10) {
-            $this->invalid('Можно приложить не более 10 файлов.');
+        if (count($input['name']) > $this->config['max_files']) {
+            if ($this->config['max_files'] === 10) $this->invalid('Можно приложить не более 10 файлов.');
+            $this->invalid('Можно приложить не более ' . $this->config['max_files'] . ' файлов.');
         }
         $spoilers = $this->input['spoilers'] ?? [];
         if (!is_array($spoilers)) {
@@ -901,7 +902,7 @@ final class Api
             $size = filesize($tmp);
             $total += $size;
             if ($size < 1 || $size > $this->config['max_file_bytes'] || $total > $this->config['max_post_bytes']) {
-                throw new ApiError(413, 'file_too_large', 'Лимит: 5 МиБ на файл, 20 МиБ на сообщение.');
+                throw new ApiError(413, 'file_too_large', $this->config['max_file_bytes'] === 5242880 && $this->config['max_post_bytes'] === 20971520 ? 'Лимит: 5 МиБ на файл, 20 МиБ на сообщение.' : 'Лимит: ' . $this->config['max_file_bytes'] . ' байт на файл, ' . $this->config['max_post_bytes'] . ' байт на сообщение.');
             }
             if (!is_string($name) || !preg_match('//u', $name)) {
                 $this->invalid('Имя файла должно быть UTF-8.');
@@ -1064,8 +1065,19 @@ final class Api
         return ['items' => array_slice($items, 0, $limit), 'page' => $page, 'limit' => $limit, 'has_more' => $hasMore];
     }
 
-    private function rateLimit(string $scope, int $limit, int $seconds): void
+    private function publicSettings(): array
     {
+        // Explicit allowlist: never send filesystem paths, keys or service credentials to clients.
+        return array_intersect_key($this->config, array_flip([
+            'forum_name', 'forum_footer', 'posting_guest_interval', 'posting_user_interval',
+            'post_body_max', 'title_max', 'description_max', 'max_files', 'max_file_bytes', 'avatar_max_bytes',
+            'max_post_bytes', 'dm_body_max', 'report_body_max',
+        ]));
+    }
+
+    private function rateLimit(string $scope): void
+    {
+        [$limit, $seconds] = $this->config['rate_limits'][$scope];
         // Do not trust client-supplied X-Forwarded-For. Configure the web server's trusted proxy instead.
         $key = trim(file_get_contents($this->config['storage'] . '/app.key'));
         $bucket = hash_hmac('sha256', $scope . ':' . ($_SERVER['REMOTE_ADDR'] ?? 'unknown'), $key);

@@ -8,6 +8,7 @@ import { startThreadLive } from '/live-thread.js';
 import { siteUpdateUI } from '/updates.js';
 import { sectionOpen, rememberSection } from '/section-state.js';
 import { postTranslation } from '/post-translation.js';
+import { forumSettings, applyForumSettings } from '/forum-settings.js';
 import { communityUI } from '/community.js';
 startBanners(document.querySelector('.banner-placeholder'));
 await initLanguage();
@@ -33,7 +34,7 @@ privacyNotice.append(privacySummary, privacyText); document.querySelector('heade
 const signal = browserSignal();
 const moderation = moderationUI({ node, button, link, api, post: (...args) => post(...args), notify,
   refresh: async () => { await loadView(); await loadNews(); await loadSections(); }, staff, admin });
-const community = communityUI({ api, post: (...args) => post(...args), viewer: () => me, restricted: () => readOnly || !!me?.is_banned || presentation(), presentation });
+const community = communityUI({ api, post: (...args) => post(...args), viewer: () => me, restricted: () => readOnly || !!me?.is_banned || presentation(), presentation, settings: () => forumSettings });
 function node(tag, text, className) {
   const element = document.createElement(tag);
   if (text !== undefined && text !== null) element.textContent = text;
@@ -612,7 +613,7 @@ async function loadThread({ live = false } = {}) {
   const data = await api('/threads/' + id + '?' + query);
   if (generation !== threadGeneration) return;
   threadVersion = data.live_version; threadScope = data.live_scope;
-  $('#page-title').textContent = data.title; document.title = data.title + ' — BirdArmageddon';
+  $('#page-title').textContent = data.title; document.title = data.title + ' — ' + forumSettings.forum_name;
   $('#back-to-section').href = '/index.html?section_id=' + data.section_id;
   const container = $('#thread');
   if (!live || !container.querySelector('.thread-root')) {
@@ -659,11 +660,11 @@ async function loadThread({ live = false } = {}) {
       for (const dialog of document.querySelectorAll('dialog[open]:not(#language-dialog)')) dialog.close();
       composer?.cancel();
       sessionReady = api('/session');
-      const session = await sessionReady; me = session.user; csrf = session.csrf_token; readOnly = !!session.read_only;
-      moderation.setIdentity(!presentation() && session.privacy_enabled); identityUI();
+      const session = await sessionReady; applyForumSettings(session.settings); me = session.user; csrf = session.csrf_token; readOnly = !!session.read_only;
+      moderation.setIdentity(!presentation() && session.privacy_enabled); identityUI(); community.navigation();
       if (composer) {
         $('#falseflag-controls').hidden = !admin(); composer.resetAttribution();
-        composer.interval = me ? 30 : 45;
+        composer.interval = me ? forumSettings.posting_user_interval : forumSettings.posting_guest_interval;
         await composer.refreshStatus();
       }
       await Promise.all([loadSections(), loadNews()]); applyReadOnly();
@@ -680,7 +681,7 @@ async function loadDashboard() {
   $('#section-admin').hidden = !admin() || mode !== 'new';
   if (mode === 'new') {
     if (!composer && !readOnly && !me?.is_banned) composer = new Composer(null);
-    if (!sections.length) container.append(node('p', t("Сначала администратор должен добавить раздел ниже.")));
+    if (admin() && !sections.length) container.append(node('p', t("Сначала администратор должен добавить раздел ниже.")));
     if (me?.is_banned) container.append(node('p', t("Аккаунт заблокирован. Публикация недоступна.")));
     return;
   }
@@ -733,7 +734,7 @@ async function loadProfile() {
   const user = await api('/users/' + id);
   const data = await api(`/users/${id}/posts?` + pageQuery());
   $('#page-title').textContent = t("Профиль: ") + user.username;
-  document.title = user.username + ' — BirdArmageddon';
+  document.title = user.username + ' — ' + forumSettings.forum_name;
   $('#profile').hidden = false;
   $('#profile-name').textContent = user.username;
   $('#profile-avatar').src = user.avatar_url;
@@ -841,7 +842,7 @@ async function loadCurrentView() {
 class Composer {
   constructor(threadId) {
     this.threadId = threadId; this.files = []; this.proof = null; this.worker = null;
-    this.until = 0; this.busy = false; this.interval = me ? 30 : 45; this.ready = false;
+    this.until = 0; this.busy = false; this.interval = me ? forumSettings.posting_user_interval : forumSettings.posting_guest_interval; this.ready = false;
     this.form = $('#post-form');
     composerEmojis(this.form.elements.body);
     $('#composer').hidden = false;
@@ -927,8 +928,8 @@ class Composer {
   addFiles(files) {
     if (this.busy) return;
     const next = [...this.files, ...files.map(file => ({ file, spoiler: false }))];
-    if (next.length > 10 || next.some(f => f.file.size > 5 * 1024 * 1024 || !f.file.size) || next.reduce((n, f) => n + f.file.size, 0) > 20 * 1024 * 1024) {
-      notify(t("Лимит: до 10 непустых файлов, 5 МиБ на файл, 20 МиБ суммарно.")); return;
+    if (next.length > forumSettings.max_files || next.some(f => f.file.size > forumSettings.max_file_bytes || !f.file.size) || next.reduce((n, f) => n + f.file.size, 0) > forumSettings.max_post_bytes) {
+      notify(t('Файлов: до {count}; на файл: {file} байт; всего: {total} байт.', { count: forumSettings.max_files, file: forumSettings.max_file_bytes, total: forumSettings.max_post_bytes })); return;
     }
     this.files = next; this.renderFiles();
   }
@@ -1075,7 +1076,7 @@ function presentationUI() {
 async function main() {
   presentationUI();
   sessionReady = api('/session');
-  const session = await sessionReady; me = session.user; readOnly = !!session.read_only; identityUI(); community.navigation();
+  const session = await sessionReady; applyForumSettings(session.settings); me = session.user; readOnly = !!session.read_only; identityUI(); community.navigation();
   moderation.setIdentity(!presentation() && session.privacy_enabled);
   if ($('.dashboard-nav')) moderation.navigation($('.dashboard-nav'));
   // The control page must still work while normal API endpoints are in maintenance.

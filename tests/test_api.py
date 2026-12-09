@@ -1019,6 +1019,74 @@ class ApiTests(unittest.TestCase):
         items = self.ok(self.guest.get('/api/threads'))['items']
         self.assertEqual([p['id'] for p in items], [newer['thread_id'], old['thread_id']])
 
+    def test_public_forum_settings_allowlist_and_private_config_file(self):
+        settings = self.ok(self.guest.get('/api/session'))['settings']
+        self.assertEqual(settings['forum_name'], 'ForBirds')
+        self.assertEqual(settings['posting_guest_interval'], 45)
+        self.assertEqual(settings['posting_user_interval'], 30)
+        self.assertEqual(settings['max_files'], 10)
+        for key in ['storage', 'database', 'translate_key', 'translate_url', 'rate_limits', 'updates_enabled']:
+            self.assertNotIn(key, settings)
+        for path in ['/config/forum.php', '/config/forum.php.bak', '/forum.php']:
+            self.ok(self.guest.get(path), 404)
+        page = self.guest.get('/')[1]
+        self.assertIn(b'<title>ForBirds</title>', page)
+        self.assertIn(b'data-forum-footer', page)
+
+    def test_login_cookie_survives_browser_restart_for_seven_days_and_logout_revokes_it(self):
+        jar_path = self.storage / 'persistent-login-test.cookies'
+        jar = http.cookiejar.MozillaCookieJar(str(jar_path))
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+        with opener.open(self.base + '/api/session') as response:
+            csrf = json.load(response)['data']['csrf_token']
+        request = urllib.request.Request(self.base + '/api/auth/login',
+            data=json.dumps({'username': 'normal', 'password': PASSWORD}).encode(),
+            headers={'Content-Type': 'application/json', 'X-CSRF-Token': csrf})
+        with opener.open(request) as response:
+            login = json.load(response)['data']
+            cookie_headers = response.headers.get_all('Set-Cookie') or []
+        cookie = next(c for c in jar if c.name == 'forbirds_session')
+        self.assertFalse(cookie.discard, 'login must not be a browser-session-only cookie')
+        self.assertAlmostEqual(cookie.expires - time.time(), 604800, delta=10)
+        self.assertTrue(any('forbirds_session=' in value and 'HttpOnly' in value and 'SameSite=Lax' in value
+                            for value in cookie_headers))
+        old_id = cookie.value
+        jar.save()
+        restored = http.cookiejar.MozillaCookieJar(str(jar_path))
+        restored.load()  # Default loading omits discarded/session-only cookies.
+        restarted = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(restored))
+        with restarted.open(self.base + '/api/session') as response:
+            session = json.load(response)['data']
+        self.assertEqual(session['user']['id'], self.ids['normal'])
+        self.assertEqual(session['csrf_token'], login['csrf_token'])
+        request = urllib.request.Request(self.base + '/api/auth/logout', data=b'{}',
+            headers={'Content-Type': 'application/json', 'X-CSRF-Token': session['csrf_token']})
+        with restarted.open(request) as response:
+            self.assertEqual(response.status, 200)
+        # Replaying the old persistent cookie must not restore an explicitly logged-out session.
+        request = urllib.request.Request(self.base + '/api/session', headers={'Cookie': 'forbirds_session=' + old_id})
+        with urllib.request.urlopen(request) as response:
+            self.assertIsNone(json.load(response)['data']['user'])
+        jar_path.unlink()
+
+    def test_server_rejects_expired_login_even_when_client_keeps_cookie(self):
+        client = Client(self.base)
+        self.ok(client.post('/api/auth/login', {'username': 'normal', 'password': PASSWORD}))
+        jar = next(handler.cookiejar for handler in client.opener.handlers
+                   if isinstance(handler, urllib.request.HTTPCookieProcessor))
+        cookie = next(c for c in jar if c.name == 'forbirds_session')
+        result = subprocess.run(self.php + ['-r', r'''session_save_path(getenv('TEST_SESSION_PATH'));
+            session_id(getenv('TEST_SESSION_ID')); session_start();
+            $_SESSION['auth_expires_at'] = time() - 1; session_write_close();'''],
+            cwd=ROOT, env={**self.env, 'TEST_SESSION_PATH': str(self.storage / 'sessions'),
+                           'TEST_SESSION_ID': cookie.value}, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        old_csrf = client.csrf
+        self.assertIsNone(self.ok(client.get('/api/session'))['user'])
+        self.assertNotEqual(client.csrf, old_csrf)
+        self.ok(client.get('/api/me/posts'), 401)
+        self.ok(client.get('/api/community/state'), 401)
+
     def test_staff_feed_permissions_are_revoked_for_existing_sessions(self):
         self.topic(self.normal)
         self.assertEqual(len(self.ok(self.mod.get('/api/threads'))['items']), 1)

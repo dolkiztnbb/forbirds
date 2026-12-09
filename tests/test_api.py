@@ -1327,6 +1327,141 @@ class ApiTests(unittest.TestCase):
             self.ok(self.mod.request('GET', hidden, headers={'Range': 'bytes=0-9'}), 206)
         self.ok(self.guest.request('HEAD', '/api/threads'), 405)
 
+    def old_page(self, path='/old.html', client=None, expected=200):
+        response = (client or self.guest).get(path)
+        raw = self.ok(response, expected)
+        self.assertIn('text/html', response[2]['Content-Type'])
+        self.assertIn("script-src 'none'", response[2]['Content-Security-Policy'])
+        html = raw.decode('utf-8')
+        self.assertIn('HTML 4.01 Transitional', html)
+        self.assertNotRegex(html, r'<(?:script|iframe|object|video|audio|header|nav|section)\b')
+        self.assertNotIn('/app.js', html)
+        self.assertNotIn('/app.css', html)
+        self.assertNotIn('http-equiv="refresh"', html)
+        return html
+
+    def test_old_reader_pages_search_language_and_safe_text(self):
+        root = self.topic(title='Legacy <title>', body='<script>alert(1)</script>\n>green\n<orange\n^blue')
+        html = self.old_page()
+        self.assertIn('Недавние посты', html)
+        self.assertIn('Legacy &lt;title&gt;', html)
+        self.assertIn('width="200"', html)
+        self.assertIn('/old.html?', html)
+        self.assertNotIn('/post.html?', html)
+        self.assertNotIn('/profile.html?', html)
+        html = self.old_page('/old.html?view=all&lang=en')
+        self.assertIn('Recent posts', html)
+        self.assertIn('Read only.', html)
+        self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', html)
+        for color in ['green', 'orange', 'blue']:
+            self.assertIn('class="quote-' + color + '"', html)
+        self.assertIn('lang=en&amp;view=thread', html)
+        self.assertIn('lang=ru&amp;view=all', html)
+        self.assertIn('method="get"', html)
+        self.assertNotIn('method="post"', html)
+        html = self.old_page('/old.html?view=all&q=Legacy&lang=en')
+        self.assertIn('Search: Legacy', html)
+        self.assertIn('Legacy &lt;title&gt;', html)
+        self.old_page('/old.html?view=thread&id=' + str(root['thread_id']))
+        self.assertIn('admin', self.old_page('/old.html?view=people'))
+        html = self.old_page('/old.html?view=profile&id=' + str(self.ok(self.admin.get('/api/session'))['user']['id']))
+        self.assertIn('Сообщения пользователя', html)
+        self.assertIn('Legacy &lt;title&gt;', html)
+        html = self.old_page('/old.html?view=all&q=%22%3E%3Cscript%3Ex%3C%2Fscript%3E')
+        self.assertNotIn('<script>', html)
+        self.assertIn('&quot;&gt;&lt;script&gt;', html)
+
+    def test_old_reader_post_location_pagination_and_section_scope(self):
+        root = self.topic()
+        other_section = self.ok(self.admin.post('/api/sections', {'slug': 'old-other', 'title': 'Legacy other'}), 201)['id']
+        other = self.topic(section_id=other_section, title='OTHER-LEGACY-TITLE')
+        with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+            for index in range(24):
+                cursor = db.execute("INSERT INTO posts(thread_id,body,status) VALUES (?,?,'approved')", [root['thread_id'], f'LEGACY-REPLY-{index:02}'])
+            target = cursor.lastrowid
+        db.close()
+        html = self.old_page('/old.html?view=post&id=' + str(target) + '&lang=en')
+        self.assertIn('id="post-' + str(target) + '"', html)
+        self.assertIn('Page 2', html)
+        self.assertNotIn('LEGACY-REPLY-00', html)
+        self.assertIn('lang=en&amp;view=thread&amp;page=1', html)
+        html = self.old_page('/old.html?section_id=' + str(other_section))
+        recent = html.split('Недавние посты</div>', 1)[1].split('</table>', 1)[0]
+        self.assertIn('OTHER-LEGACY-TITLE', recent)
+        self.assertNotIn('recent-section', recent)
+        self.assertNotIn('LEGACY-REPLY-', recent)
+        self.assertIn('id=' + str(other['post_id']) + '#post-', recent)
+
+    def test_old_reader_is_public_for_staff_and_rejects_writes(self):
+        root = self.topic(title='LEGACY-PRIVATE-ROOT')
+        reply = self.ok(self.mod.post(f'/api/threads/{root["thread_id"]}/replies', {'body': 'LEGACY-PRIVATE-REPLY'}), 201)
+        self.topic(self.normal, title='LEGACY-PENDING-SECRET')
+        for client in [self.guest, self.admin, self.mod, self.normal]:
+            self.assertNotIn('LEGACY-PENDING-SECRET', self.old_page('/old.html?view=all', client))
+        for column, value in [('status', 'pending'), ('status', 'rejected'), ('status', 'deleted'), ('is_hidden', 1), ('is_blocked', 1)]:
+            with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+                db.execute("UPDATE posts SET status='approved',is_hidden=0,is_blocked=0 WHERE id=?", [root['post_id']])
+                db.execute(f'UPDATE posts SET {column}=? WHERE id=?', [value, root['post_id']])
+            db.close()
+            for client in [self.guest, self.admin]:
+                html = self.old_page('/old.html?view=all', client)
+                self.assertNotIn('LEGACY-PRIVATE', html)
+                self.old_page('/old.html?view=thread&id=' + str(root['thread_id']), client, 404)
+                self.old_page('/old.html?view=post&id=' + str(reply['post_id']), client, 404)
+        self.assertEqual(self.ok(self.admin.get('/api/session'))['user']['role'], 'admin', 'legacy reader must not log out the modern session')
+        response = self.admin.post('/old.html?view=all', {'body': 'MUST-NOT-PUBLISH'})
+        self.assertEqual(response[0], 405)
+        self.assertEqual(response[2]['Allow'], 'GET, HEAD')
+        self.assertIn('text/html', response[2]['Content-Type'])
+        self.assertEqual(self.admin.request('HEAD', '/old.html')[1], b'')
+
+    @unittest.skipUnless(os.environ.get('FORBIRDS_BROWSER') == '1', 'optional browser test; see README')
+    def test_browser_old_reader_without_javascript(self):
+        root = self.topic(title='Legacy browser topic', body='Legacy browser body')
+        with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+            for index in range(24):
+                cursor = db.execute("INSERT INTO posts(thread_id,body,status) VALUES (?,?,'approved')", [root['thread_id'], f'Old browser reply {index}'])
+            target = cursor.lastrowid
+        db.close()
+        result = subprocess.run(['node', 'tests/test_old_site_browser.cjs'], cwd=ROOT,
+            env={**os.environ, 'FORBIRDS_TEST_URL': self.base,
+                 'FORBIRDS_UI_FIXTURE': json.dumps({'section': self.section, 'target': target})},
+            text=True, capture_output=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_old_reader_assets_and_invalid_parameters(self):
+        for query in ['view=admin', 'view=../../api/session', 'view=thread', 'id[]=1', 'section_id=0', 'page=-1', 'page=9999999999', 'lang[]=en', 'lang=xx', 'q[]=test', 'q=x', 'view=thread&id=1%20OR%201=1']:
+            self.old_page('/old.html?' + query, expected=422)
+        self.old_page('/old.html?view=thread&id=99999999', expected=404)
+        self.old_page('/old.html?section_id=99999999', expected=404)
+        css = self.ok(self.guest.get('/old.css')).decode()
+        self.assertNotRegex(css, r'linear-gradient|display:\s*(?:flex|grid)|@import|expression\(|url\([\'"]?https?://')
+        self.assertIn('/static/old/sub.gif', css)
+        for name, height in [('title', 25), ('sub', 30), ('sidebar', 1024), ('post', 256), ('file', 110)]:
+            response = self.guest.get('/static/old/' + name + '.gif')
+            data = self.ok(response)
+            self.assertTrue(response[2]['Content-Type'].startswith('image/gif'))
+            self.assertEqual(data[:6], b'GIF89a')
+            self.assertEqual(struct.unpack('<HH', data[6:10]), (1, height))
+        self.assertIn(b'<script type="module" src="/app.js">', self.ok(self.guest.get('/index.html')))
+
+    def test_old_reader_attachment_previews_spoilers_and_restrictions(self):
+        root, image = self.image_post(client=self.admin)
+        html = self.old_page('/old.html?view=thread&id=' + str(root['thread_id']))
+        self.assertIn(image['preview_url'], html)
+        self.assertIn(image['download_url'], html)
+        with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+            db.execute('UPDATE attachments SET spoiler=1 WHERE id=?', [image['id']])
+        db.close()
+        html = self.old_page('/old.html?view=thread&id=' + str(root['thread_id']))
+        self.assertNotIn(image['preview_url'], html)
+        self.assertIn('Спойлер: скачать', html)
+        with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+            db.execute("UPDATE attachments SET moderation_state='hidden' WHERE id=?", [image['id']])
+        db.close()
+        html = self.old_page('/old.html?view=thread&id=' + str(root['thread_id']), self.admin)
+        self.assertNotIn(image['download_url'], html)
+
     def test_recent_posts_table_limit_section_order_excerpts_and_reply_location(self):
         self.assertEqual(self.ok(self.guest.get('/api/posts/recent'))['items'], [])
         root = self.topic(title='Недавняя тема ' * 4, body='Не отмечена для главной')

@@ -7,6 +7,9 @@ use ForBirds\Database;
 
 $config = require dirname(__DIR__) . '/src/bootstrap.php';
 ini_set('display_errors', '0');
+if (parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) === '/old.html') {
+    \ForBirds\OldSite::serve($config);
+}
 if (\ForBirds\StaticFiles::serve($_SERVER['REQUEST_METHOD'], parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/')) {
     exit;
 }

@@ -24,6 +24,7 @@ require_once __DIR__ . '/FlashFile.php';
 require_once __DIR__ . '/FlagCatalog.php';
 require_once __DIR__ . '/PostingGuard.php';
 require_once __DIR__ . '/StaticFiles.php';
+require_once __DIR__ . '/OldSite.php';
 require_once __DIR__ . '/Language.php';
 
 return require dirname(__DIR__) . '/config/forum.php';

@@ -31,7 +31,7 @@ final class PostingGuard
         $stmt = $this->db->prepare('SELECT last_post_at FROM posting_limits WHERE subject = ?');
         $stmt->execute([$this->subject()]);
         $last = $stmt->fetchColumn();
-        $interval = $this->user ? 30 : 45;
+        $interval = $this->user ? $this->config['posting_user_interval'] : $this->config['posting_guest_interval'];
         $next = $last === false ? 0 : (int) $last + $interval;
         return [
             'next_allowed_at' => $next,
@@ -52,7 +52,7 @@ final class PostingGuard
         $id = bin2hex(random_bytes(16));
         $prefix = bin2hex(random_bytes(32));
         $difficulty = $this->config['pow_difficulty'];
-        $expires = $now + 300;
+        $expires = $now + $this->config['pow_lifetime'];
         // A new challenge supersedes the previous one for this session/identity.
         $this->db->prepare('INSERT INTO pow_challenges(id,binding,prefix,difficulty,issued_at,expires_at) VALUES (?,?,?,?,?,?)
             ON CONFLICT(binding) DO UPDATE SET id=excluded.id,prefix=excluded.prefix,
@@ -97,7 +97,7 @@ final class PostingGuard
         $this->db->prepare('DELETE FROM pow_challenges WHERE id = ?')->execute([$id]);
         $this->db->prepare('UPDATE posting_limits SET last_post_at = ? WHERE subject = ?')->execute([time(), $this->subject()]);
         // Only remove keys far older than either interval; session changes cannot bypass an active slot.
-        $this->db->prepare('DELETE FROM posting_limits WHERE last_post_at < ?')->execute([time() - 86400]);
+        $this->db->prepare('DELETE FROM posting_limits WHERE last_post_at < ?')->execute([time() - max(86400, $this->config['posting_user_interval'], $this->config['posting_guest_interval'])]);
     }
 
     private function cooldown(int $seconds): never

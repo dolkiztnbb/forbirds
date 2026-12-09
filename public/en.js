@@ -1,5 +1,10 @@
 // English system messages. Russian source strings are stable translation keys.
 export default {
+  "Аватарка: до {max} байт; JPEG, PNG, GIF, WebP.": "Avatar: up to {max} bytes; JPEG, PNG, GIF, WebP.",
+  "Файлов: до {count}; на файл: {file} байт; всего: {total} байт.": "Files: up to {count}; per file: {file} bytes; total: {total} bytes.",
+  "До {max} байт UTF-8. Описание видно всем, HTML не поддерживается.": "Up to {max} UTF-8 bytes. Your description is public; HTML is not supported.",
+  "Сообщение (до {max} байт). Ctrl+Enter — отправить.": "Message (up to {max} bytes). Ctrl+Enter to send.",
+  "Опишите нарушение (10–{max} байт)": "Describe the issue (10–{max} bytes)",
   "Новая": "New",
   "В работе": "In progress",
   "Решена": "Resolved",

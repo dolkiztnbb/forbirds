@@ -106,9 +106,9 @@ export function communityUI({ api, post, viewer, restricted, presentation, setti
     root.append(el('p', t('Переписка доставляется без премодерации. Доступ есть только у участников; по жалобе персонал увидит лишь приложенное сообщение. Сквозного шифрования нет.'), 'community-intro'));
     const toolbar = el('div', null, 'community-actions');
     toolbar.append(a(t('Входящие'), '/community.html?view=messages'), a(t('Архив'), '/community.html?view=messages&archived=1'), a(t('Новый диалог'), '/community.html?view=people'));
-    const settings = btn(state.dm_enabled ? t('Отключить входящие сообщения') : t('Включить входящие сообщения'), async b => {
+    const messageSettings = btn(state.dm_enabled ? t('Отключить входящие сообщения') : t('Включить входящие сообщения'), async b => {
       b.disabled = true; try { const next = await post('/me/messages/settings', { enabled: !state.dm_enabled }); state.dm_enabled = next.enabled; b.textContent = state.dm_enabled ? t('Отключить входящие сообщения') : t('Включить входящие сообщения'); } finally { b.disabled = restricted(); }
-    }); settings.disabled = restricted(); toolbar.append(settings); root.append(toolbar);
+    }); messageSettings.disabled = restricted(); toolbar.append(messageSettings); root.append(toolbar);
     const layout = el('div', null, 'inbox-layout'), sidebar = el('aside', null, 'inbox-list'), pane = el('section', null, 'conversation-pane');
     sidebar.setAttribute('aria-label', t('Диалоги')); pane.setAttribute('aria-label', t('Переписка')); layout.append(sidebar, pane); root.append(layout);
     let active = Number(params.get('conversation') || 0), data = null, busy = false, before = null;

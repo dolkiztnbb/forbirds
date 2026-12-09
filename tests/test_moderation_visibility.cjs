@@ -98,9 +98,11 @@ const load = (path, name, globals) => {
   // Direct links to staff reports must not render filters, evidence or edit forms.
   const root = element('main'), title = element('h1');
   let siteNav = element('nav');
+  const communityLocation = { search: '?view=reports&report=1' };
   const communityFactory = load('public/community.js', 'communityUI', {
-    document: { createElement: element, querySelector: selector => ({ '#community-content': root, '#page-title': title, '.site-nav': siteNav })[selector] || siteNav.querySelector(selector) },
-    location: { search: '?view=reports&report=1' },
+    window: { addEventListener() {} },
+    document: { createElement: element, addEventListener() {}, querySelector: selector => ({ '#community-content': root, '#page-title': title, '.site-nav': siteNav })[selector] || siteNav.querySelector(selector) },
+    location: communityLocation,
   });
   const community = communityFactory({ api, viewer: () => viewer, restricted: () => false, presentation: () => presentation });
   for (const identity of deniedViewers) {
@@ -128,5 +130,24 @@ const load = (path, name, globals) => {
   assert.equal(siteNav.querySelector('#inbox-link'), null);
   assert.equal(siteNav.querySelector('#my-reports-link'), null);
   assert.ok(requests.every(path => path === '/community/state'), 'no privileged request from a denied reports route');
+  // Config getter must not be shadowed by the incoming-message settings button.
+  const messaging = communityFactory({
+    api: async path => {
+      if (path === '/community/state') return { dm_enabled: true, revision: 'one' };
+      if (path === '/users/2') return { id: 2, username: 'peer' };
+      if (path.startsWith('/conversations?')) return { items: [], page: 1, has_more: false };
+      throw Error('Unexpected request: ' + path);
+    },
+    viewer: () => ({ id: 1, role: 'user', username: 'normal' }),
+    restricted: () => false, presentation: () => false,
+    settings: () => ({ dm_body_max: 321 }),
+  });
+  communityLocation.search = '?view=messages&to=2';
+  await messaging.load();
+  const composer = flatten(root).find(node => node.className === 'message-composer community-form');
+  assert.ok(composer, 'new-conversation composer must render');
+  const textarea = flatten(composer).find(node => node.tag === 'textarea');
+  assert.equal(textarea.maxLength, 321, 'composer uses configured message limit');
+
   console.log('Moderation visibility: guest/user/banned/presentation fail closed; staff/admin controls and reports navigation: OK');
 })().catch(error => { console.error(error); process.exitCode = 1; });

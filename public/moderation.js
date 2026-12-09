@@ -36,6 +36,7 @@ export function moderationUI({ node, button, link, api, post, notify, refresh, s
     } catch (error) { if (showIdentity) element.textContent = error.message; }
   }
   function identityBadge(id) {
+    if (!staff() || !admin()) return document.createDocumentFragment();
     const element = node('small', '', 'post-identity'); element.dataset.identityPost = id;
     // Inserted by the caller synchronously before the API response resolves.
     if (showIdentity && admin()) fillIdentity(element);
@@ -46,8 +47,8 @@ export function moderationUI({ node, button, link, api, post, notify, refresh, s
     document.querySelectorAll('[data-identity-post]').forEach(fillIdentity);
   }
   function fileTools(file) {
+    if (!staff() || file.moderation_state === 'deleted') return document.createDocumentFragment();
     const tools = panel('Модерация файла', 'file-tools');
-    if (!staff() || file.moderation_state === 'deleted') return tools;
     const actions = [
       [file.spoiler ? 'unspoiler' : 'spoiler', file.spoiler ? t('Убрать спойлер') : t('Наложить спойлер')],
       [file.moderation_state === 'hidden' ? 'show' : 'hide', file.moderation_state === 'hidden' ? t('Показать файл') : t('Скрыть файл')],
@@ -62,6 +63,7 @@ export function moderationUI({ node, button, link, api, post, notify, refresh, s
     return tools;
   }
   function moveButton(item) {
+    if (!staff()) return document.createDocumentFragment();
     return button(t('Переместить'), async () => openMoveDialog(item, { node, button, api, post, notify, refresh }));
   }
   function profileTools(user, canManage, after = refresh) {
@@ -90,8 +92,8 @@ export function moderationUI({ node, button, link, api, post, notify, refresh, s
     return tools;
   }
   function postControls(item) {
+    if (!staff()) return document.createDocumentFragment();
     const tools = panel('Ограничения доступа', 'post-restrictions');
-    if (!staff()) return tools;
     for (const [action, label] of [
       [item.is_hidden ? 'unhide' : 'hide', item.is_hidden ? t('Вернуть видимость поста') : t('Скрыть пост от посетителей')],
       [item.is_blocked ? 'unblock' : 'block', item.is_blocked ? t('Разблокировать пост') : t('Заблокировать пост')],
@@ -143,6 +145,7 @@ export function moderationUI({ node, button, link, api, post, notify, refresh, s
   }
   async function bans(container, mode) {
     if (!staff()) throw new Error(t('Для этой страницы нужны права модератора.'));
+    if (['identity-bans', 'network-bans'].includes(mode) && !admin()) throw new Error(t('Для этого действия нужны права администратора.'));
     const data = await api('/moderation/' + mode + '?' + new URLSearchParams({ page: new URLSearchParams(location.search).get('page') || '1', limit: '20' }));
     if (!data.items.length) container.append(node('p', t('Список блокировок пуст.')));
     for (const ban of data.items) {

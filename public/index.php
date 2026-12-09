@@ -7,6 +7,9 @@ use ForBirds\Database;
 
 $config = require dirname(__DIR__) . '/src/bootstrap.php';
 ini_set('display_errors', '0');
+if (parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) === '/old.html') {
+    \ForBirds\OldSite::serve($config);
+}
 if (\ForBirds\StaticFiles::serve($_SERVER['REQUEST_METHOD'], parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/')) {
     exit;
 }
@@ -31,16 +34,7 @@ try {
     if (!is_file($config['database']) || !is_file($config['storage'] . '/app.key')) {
         throw new ApiError(503, 'not_installed', 'Сначала выполните php bin/console.php install.');
     }
-    ini_set('session.use_strict_mode', '1');
-    ini_set('session.use_only_cookies', '1');
-    ini_set('session.save_path', $config['storage'] . '/sessions');
-    session_name('forbirds_session');
-    session_set_cookie_params([
-        'lifetime' => 0, 'path' => '/', 'secure' => $config['secure_cookie'],
-        'httponly' => true, 'samesite' => 'Lax',
-    ]);
-    session_start();
-    $_SESSION['csrf'] ??= bin2hex(random_bytes(32));
+    \ForBirds\AuthSession::start($config);
     $api = new Api(Database::connect($config['database']), $config);
     // Streams are bounded and watch the maintenance marker; do not hold the updater gate open.
     if ($_SERVER['REQUEST_METHOD'] === 'GET' && preg_match('~^/api/(?:threads/[1-9][0-9]*|community)/events$~D', $requestPath) && isset($updateRequestLock)) {

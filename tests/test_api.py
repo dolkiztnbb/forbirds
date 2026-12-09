@@ -339,6 +339,12 @@ class ApiTests(unittest.TestCase):
             text=True, capture_output=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    @unittest.skipUnless(os.environ.get('FORBIRDS_BROWSER') == '1', 'optional browser test; see README')
+    def test_browser_original_flow_layout(self):
+        result = subprocess.run(['node', 'tests/test_layout_browser.cjs'], cwd=ROOT,
+            env=os.environ.copy(), text=True, capture_output=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_post_cache_etags_revalidate_visibility_and_viewers(self):
         topic = self.topic()
         path = f'/api/posts/{topic["post_id"]}'

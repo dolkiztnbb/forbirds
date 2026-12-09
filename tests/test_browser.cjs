@@ -36,11 +36,9 @@ const path = require('node:path');
     await p.waitForFunction(() => document.querySelector('#section-select')?.options.length > 0);
     await p.waitForLoadState('networkidle');
   }
-  async function solve(p) {
-    await p.waitForFunction(() => !document.querySelector('#pow-start').disabled);
-    await p.locator('#pow-start').click();
-    await p.waitForFunction(() => document.querySelector('#pow-status').textContent.includes('Проверка решена'));
-    assert.equal(await p.locator('#post-submit').isEnabled(), true);
+  async function readyToPost(p) {
+    await p.waitForFunction(() => !document.querySelector('#post-submit').disabled);
+    assert.equal(await p.locator('#pow-start, #pow-cancel').count(), 0);
   }
   async function languages() {
     const context = await browser.newContext({ locale: 'en-GB' });
@@ -55,8 +53,8 @@ const path = require('node:path');
     await p.getByRole('button', { name: 'I speak English', exact: true }).click();
     await p.waitForFunction(() => document.querySelector('#section-select')?.options.length > 0);
     assert.equal(await p.locator('html').getAttribute('lang'), 'en');
-    await p.getByRole('button', { name: 'Compute proof', exact: true }).waitFor();
-    assert.equal(await p.getByRole('button', { name: 'Compute proof', exact: true }).count(), 1);
+    await p.getByRole('button', { name: 'Post', exact: true }).waitFor();
+    assert.equal(await p.locator('#pow-start, #pow-cancel').count(), 0);
     assert.match(await p.locator('#cooldown').textContent(), /45 seconds/);
     assert.equal(await p.locator('#section-select option').first().textContent(), 'Общий раздел');
     await p.locator('#auth-form button[value=login]').click();
@@ -73,8 +71,8 @@ const path = require('node:path');
     await p.locator('#language-switch').click();
     assert.equal(await p.locator('#post-form [name=title]').inputValue(), 'Ожидает проверки');
     assert.match(await p.locator('#file-list').textContent(), /текст.txt/);
-    await p.locator('#pow-start').click();
-    await p.locator('#pow-status').filter({ hasText: 'Proof computed.' }).waitFor();
+    // Drafting alone must not start hash work. Post is the only trigger.
+    assert.equal(await p.locator('#pow-start, #pow-cancel').count(), 0);
     assert.equal(await p.locator('#post-submit').isEnabled(), true);
     assert.equal(await p.locator('#post-form [name=body]').inputValue(), 'Сообщение пользователя без перевода');
     // Same page URLs and a saved choice on subsequent navigation.
@@ -156,17 +154,16 @@ const path = require('node:path');
     await guest.locator('#file-list input[type=checkbox]').nth(3).check();
     await guest.locator('#file-list input[type=checkbox]').nth(7).check();
     await guest.locator('#file-list input[type=checkbox]').nth(9).check();
-    assert.equal(await guest.locator('#post-submit').isDisabled(), true);
-    await solve(guest);
+    await readyToPost(guest);
     await guest.locator('#post-submit').click();
     await guest.waitForFunction(() => document.querySelector('#post-result').textContent.includes('Ожидает проверки'));
-    assert.equal(await guest.locator('#pow-start').isDisabled(), true);
+    assert.equal(await guest.locator('#post-submit').isDisabled(), true);
     assert.match(await guest.locator('#cooldown').textContent(), /4[0-5] сек/);
     // Both staff roles see an unfeatured pending topic on the home page, guests do not.
     const publicFeed = await page(guestContext);
     await publicFeed.goto(base + '/index.html?view=all');
     await publicFeed.locator('#feed .empty').waitFor();
-    assert.equal(await publicFeed.getByRole('link', { name: 'Browser guest topic', exact: true }).count(), 0);
+    assert.equal(await publicFeed.locator('#feed').getByRole('link', { name: 'Browser guest topic', exact: true }).count(), 0);
     const moderator = await page(await browser.newContext());
     await login(moderator, 'moderator');
     await moderator.goto(base + '/');
@@ -182,13 +179,13 @@ const path = require('node:path');
     await administrator.locator('#feed .post-table[data-status=approved]').waitFor();
     await administrator.waitForLoadState('networkidle');
     await publicFeed.reload();
-    await publicFeed.getByRole('link', { name: 'Browser guest topic', exact: true }).waitFor();
+    await publicFeed.locator('#feed').getByRole('link', { name: 'Browser guest topic', exact: true }).waitFor();
     await publicFeed.waitForLoadState('networkidle');
     await publicFeed.close();
     await administrator.goto(base + '/dashboard.html?mode=queue');
     await administrator.getByText('Очередь пуста.', { exact: true }).waitFor();
     await guest.goto(base + '/index.html?view=all');
-    await guest.getByRole('link', { name: 'Browser guest topic', exact: true }).click();
+    await guest.locator('#feed').getByRole('link', { name: 'Browser guest topic', exact: true }).click();
     await guest.locator('#thread .post-body').filter({ hasText: 'Guest message through a real form' }).waitFor();
     await guest.waitForFunction(() => {
       const previews = [...document.querySelectorAll('.attachment-preview')];
@@ -277,7 +274,7 @@ const path = require('node:path');
     await user.locator('#account-name').waitFor({ state: 'visible' });
     await user.locator('#post-form [name=title]').fill('Browser registered topic');
     await user.locator('#post-form [name=body]').fill('<script>window.XSS = true</script> User text');
-    await solve(user);
+    await readyToPost(user);
     await user.locator('#post-submit').click();
     await user.waitForURL(/post\.html\?id=/);
     await user.locator('.post-status').filter({ hasText: 'Ожидает проверки' }).waitFor();
@@ -308,7 +305,7 @@ const path = require('node:path');
     await guest.waitForLoadState('networkidle');
     await guest.locator('#search-form [name=q]').fill('Browser registered');
     await guest.locator('#search-form button').click();
-    await guest.getByRole('link', { name: 'Browser registered topic', exact: true }).waitFor();
+    await guest.locator('#feed').getByRole('link', { name: 'Browser registered topic', exact: true }).waitFor();
     await guest.setViewportSize({ width: 375, height: 812 });
     assert.equal(await guest.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 

@@ -139,6 +139,9 @@ final class Language
         }
         // Anchored patterns cover the API's parameterized system errors only.
         $patterns = [
+            '/^Аватарка: не более (\d+) байт\.$/u' => 'Avatar: at most $1 bytes.',
+            '/^Можно приложить не более (\d+) файлов\.$/u' => 'You can attach at most $1 files.',
+            '/^Лимит: (\d+) байт на файл, (\d+) байт на сообщение\.$/u' => 'Limit: $1 bytes per file, $2 bytes per post.',
             '/^До следующей публикации: (\d+) сек\.$/u' => 'You can post again in $1 seconds.',
             '/^Ошибка загрузки файла, код (\d+)\.$/u' => 'File upload failed, code $1.',
             '/^([a-z_]+) должен быть равен 1\.$/u' => '$1 must equal 1.',

@@ -8,6 +8,7 @@ import { startThreadLive } from '/live-thread.js';
 import { siteUpdateUI } from '/updates.js';
 import { sectionOpen, rememberSection } from '/section-state.js';
 import { postTranslation } from '/post-translation.js';
+import { renderRecentPosts } from '/recent-posts.js';
 import { forumSettings, applyForumSettings } from '/forum-settings.js';
 import { communityUI } from '/community.js';
 startBanners(document.querySelector('.banner-placeholder'));
@@ -580,7 +581,10 @@ async function loadFeed() {
   else query.set('featured', '1');
   $('#page-title').textContent = title; $('#feed-description').textContent = description;
   const container = $('#feed');
-  const data = await api('/threads?' + query);
+  const recentQuery = new URLSearchParams();
+  if (sectionId) recentQuery.set('section_id', sectionId);
+  const [data, recent] = await Promise.all([api('/threads?' + query), api('/posts/recent?' + recentQuery)]);
+  renderRecentPosts($('#recent-posts'), recent.items, { showSection: !sectionId });
   const posts = await Promise.all(data.items.map(t => api('/posts/' + t.post_id).then(p => ({ ...t, post: p })).catch(() => null)));
   container.replaceChildren();
   for (const item of posts.filter(Boolean)) container.append(renderPost(item.post, { title: item.title, replyCount: item.reply_count, pendingReplyCount: item.pending_reply_count }));
@@ -861,8 +865,6 @@ class Composer {
       $('#falseflag-enabled').checked = false; $('#falseflag-user').value = ''; $('#falseflag-reason').value = ''; attributionControls();
     };
     this.resetAttribution();
-    $('#pow-start').addEventListener('click', () => this.solve().catch(notify));
-    $('#pow-cancel').addEventListener('click', () => this.cancel(t("Проверка отменена.")));
     this.form.addEventListener('submit', event => { event.preventDefault(); this.submit().catch(notify); });
     $('#file-input').addEventListener('change', event => { this.addFiles([...event.target.files]); event.target.value = ''; });
     const drop = $('#drop-zone');
@@ -884,46 +886,50 @@ class Composer {
     try {
       const status = await api('/posting-status');
       this.interval = status.interval_seconds; this.until = Date.now() + status.retry_after * 1000;
-      if (!this.proof && !this.worker) $('#pow-status').textContent = t("Нажмите кнопку для одноразовой проверки перед отправкой.");
+      if (!this.proof && !this.worker) $('#pow-status').textContent = t('Нажмите Post: проверка и отправка выполнятся автоматически.');
     } finally {
       // Issuing a challenge rechecks the server's timer after a transient read failure.
       this.ready = true; this.controls();
     }
   }
   cancel(message = t("Нужна новая проверка.")) {
+    this.proofGeneration = (this.proofGeneration || 0) + 1;
+    this.rejectProof?.(new Error(message)); this.rejectProof = null;
     if (this.worker) this.worker.terminate(); this.worker = null; this.proof = null;
     $('#pow-status').textContent = message; this.controls();
   }
   controls() {
     const wait = Math.max(0, Math.ceil((this.until - Date.now()) / 1000));
     if (this.proof && Date.now() >= this.proof.expires_at * 1000) this.cancel(t("Решение истекло. Вычислите новую проверку."));
-    $('#cooldown').textContent = wait ? t('Следующая публикация через {seconds} сек. Затем решите проверку.', { seconds: wait }) : t('Интервал: {seconds} сек. Проверка обязательна для каждой публикации.', { seconds: this.interval });
-    $('#pow-start').disabled = readOnly || !this.ready || !!wait || !!this.worker || this.busy;
-    $('#pow-start').textContent = this.proof ? t("Вычислить заново") : t("Вычислить проверку");
-    $('#pow-cancel').hidden = !this.worker;
-    $('#post-submit').disabled = readOnly || !this.ready || !!wait || !this.proof || this.busy || !!me?.is_banned || (!this.threadId && !$('#section-select').value);
+    $('#cooldown').textContent = wait ? t('Следующая публикация через {seconds} сек.', { seconds: wait }) : t('Интервал: {seconds} сек. Проверка обязательна для каждой публикации.', { seconds: this.interval });
+    $('#post-submit').textContent = this.busy ? t('Проверка и отправка…') : 'Post';
+    $('#post-submit').disabled = readOnly || !this.ready || !!wait || this.busy || !!me?.is_banned || (!this.threadId && !$('#section-select').value);
   }
   async solve() {
-    if (!this.ready || this.busy || this.worker || Date.now() < this.until) return;
-    this.cancel(t("Получение задачи…")); this.ready = false; this.controls();
+    this.cancel(t("Получение задачи…"));
+    const generation = this.proofGeneration;
+    const challenge = await post('/pow/challenge');
+    if (generation !== this.proofGeneration) throw new Error(t('Проверка отменена.'));
+    const worker = new Worker('/pow-worker.js'); this.worker = worker;
+    $('#pow-status').textContent = t('Вычисление SHA-256 ({bits} бит)…', { bits: challenge.difficulty });
     try {
-      const challenge = await post('/pow/challenge');
-      const worker = new Worker('/pow-worker.js'); this.worker = worker;
-      $('#pow-status').textContent = t('Вычисление SHA-256 ({bits} бит)…', { bits: challenge.difficulty });
-      worker.onmessage = ({ data }) => {
-        if (data.type === 'progress') $('#pow-status').textContent = t('Подбираем хэш: {count} попыток…', { count: data.attempts.toLocaleString(locale()) });
-        else if (data.type === 'solved') {
-          worker.terminate(); this.worker = null;
-          this.proof = { pow_id: challenge.id, pow_nonce: data.nonce, expires_at: challenge.expires_at };
-          $('#pow-status').textContent = t("Проверка решена. Можно отправлять сообщение."); this.controls();
-        } else { this.cancel(t({ pow_difficulty: 'Неподдерживаемая сложность проверки.', pow_timeout: 'Вычисление заняло слишком много времени. Попробуйте новую проверку.' }[data.code] || 'Ошибка вычисления.')); }
-      };
-      worker.onerror = () => this.cancel(t("Не удалось запустить вычисление. Проверьте поддержку Web Worker."));
-      worker.postMessage(challenge);
-    } catch (error) {
-      if (error.retryAfter) this.until = Date.now() + error.retryAfter * 1000;
-      $('#pow-status').textContent = error.message; throw error;
-    } finally { this.ready = true; this.controls(); }
+      const proof = await new Promise((resolve, reject) => {
+        this.rejectProof = reject;
+        worker.onmessage = ({ data }) => {
+          if (generation !== this.proofGeneration) return;
+          if (data.type === 'progress') $('#pow-status').textContent = t('Подбираем хэш: {count} попыток…', { count: data.attempts.toLocaleString(locale()) });
+          else if (data.type === 'solved') resolve({ pow_id: challenge.id, pow_nonce: data.nonce, expires_at: challenge.expires_at });
+          else reject(new Error(t({ pow_difficulty: 'Неподдерживаемая сложность проверки.', pow_timeout: 'Вычисление заняло слишком много времени. Попробуйте новую проверку.' }[data.code] || 'Ошибка вычисления.')));
+        };
+        worker.onerror = () => reject(new Error(t('Не удалось запустить вычисление. Проверьте поддержку Web Worker.')));
+        worker.postMessage(challenge);
+      });
+      if (generation !== this.proofGeneration) throw new Error(t('Проверка отменена.'));
+      this.proof = proof;
+    } finally {
+      worker.terminate(); if (this.worker === worker) this.worker = null;
+      this.rejectProof = null;
+    }
   }
   addFiles(files) {
     if (this.busy) return;
@@ -947,20 +953,22 @@ class Composer {
   }
   async submit() {
     if (this.busy) return;
-    if (!this.proof || this.worker || Date.now() < this.until) { notify(t("Дождитесь окончания интервала и решите хэш-проверку.")); return; }
+    if (!this.ready || readOnly || me?.is_banned || this.worker || Date.now() < this.until) return;
     if (!this.form.reportValidity()) return;
     this.busy = true; this.controls();
-    const data = new FormData();
-    data.set('body', this.form.elements.body.value);
-    if (this.threadId) data.set('sage', this.form.elements.sage.checked ? '1' : '0');
-    data.set('pow_id', this.proof.pow_id); data.set('pow_nonce', this.proof.pow_nonce);
-    if (!this.threadId) {
-      data.set('section_id', $('#section-select').value); data.set('title', this.form.elements.title.value);
-      if (staff()) { data.set('is_news', this.form.elements.is_news.checked ? '1' : '0'); data.set('is_featured', this.form.elements.is_featured.checked ? '1' : '0'); }
-    }
-    this.files.forEach((entry, i) => { data.append('files[]', entry.file); if (entry.spoiler) data.append('spoilers[]', String(i)); });
-    $('#post-result').textContent = t("Отправка…");
     try {
+      await this.solve();
+      if (readOnly || me?.is_banned || !this.form.reportValidity()) return;
+      const data = new FormData();
+      data.set('body', this.form.elements.body.value);
+      if (this.threadId) data.set('sage', this.form.elements.sage.checked ? '1' : '0');
+      data.set('pow_id', this.proof.pow_id); data.set('pow_nonce', this.proof.pow_nonce);
+      if (!this.threadId) {
+        data.set('section_id', $('#section-select').value); data.set('title', this.form.elements.title.value);
+        if (staff()) { data.set('is_news', this.form.elements.is_news.checked ? '1' : '0'); data.set('is_featured', this.form.elements.is_featured.checked ? '1' : '0'); }
+      }
+      this.files.forEach((entry, i) => { data.append('files[]', entry.file); if (entry.spoiler) data.append('spoilers[]', String(i)); });
+      $('#post-result').textContent = t("Отправка…");
       if (admin() && $('#falseflag-enabled').checked) {
         const target = await api('/users/' + $('#falseflag-user').value);
         if (!confirm(t('Опубликовать от имени {name}? Действие попадёт в закрытый журнал.', { name: target.username }))) {
@@ -986,6 +994,7 @@ class Composer {
       await this.refreshStatus().catch(notify);
     } catch (error) {
       $('#post-result').textContent = error.message;
+      $('#pow-status').textContent = error.message;
       if (error.retryAfter) this.until = Date.now() + error.retryAfter * 1000;
       if (error.code?.startsWith('pow_') || error.code === 'posting_cooldown') this.cancel(t("Получите новую проверку."));
       throw error;

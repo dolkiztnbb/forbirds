@@ -105,6 +105,7 @@ final class Api
             if ($path === '/api/sections') {
                 return $this->sectionsWithRecentPosts();
             }
+            if ($path === '/api/posts/recent') return $this->recentPosts();
             if ($path === '/api/threads') {
                 return $this->listThreads();
             }
@@ -485,6 +486,30 @@ final class Api
             http_response_code(201);
             return $this->one('SELECT * FROM sections WHERE id = ?', [$id]);
         });
+    }
+
+    /** Public-only recent roots AND replies, independently of featured/news and bump order. */
+    private function recentPosts(): array
+    {
+        $where = ["p.status='approved'", "root.status='approved'",
+            'p.is_hidden=0', 'p.is_blocked=0', 'root.is_hidden=0', 'root.is_blocked=0'];
+        $params = [];
+        if (isset($_GET['section_id'])) {
+            $where[] = 't.section_id=?';
+            $params[] = $this->positiveInt($_GET['section_id']);
+        }
+        $items = $this->all("SELECT p.id,p.thread_id,p.is_root,p.created_at,
+                substr(p.body,1,512) AS excerpt,t.title,s.id AS section_id,s.title AS section_title
+            FROM posts p JOIN threads t ON t.id=p.thread_id
+            JOIN sections s ON s.id=t.section_id
+            JOIN posts root ON root.thread_id=t.id AND root.is_root=1
+            WHERE " . implode(' AND ', $where) . ' ORDER BY p.id DESC LIMIT ' . $this->config['recent_posts_limit'], $params);
+        foreach ($items as &$item) {
+            $item['excerpt'] = mb_substr(preg_replace('/\s+/u', ' ', trim($item['excerpt'])), 0, 50, 'UTF-8');
+            // The location endpoint computes reply pagination for the current viewer.
+            $item['url'] = '/post.html?post=' . $item['id'];
+        }
+        return ['items' => $items];
     }
 
     private function listThreads(): array

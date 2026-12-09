@@ -37,7 +37,7 @@
     <table class="table news-table"><tbody id="news"><tr><td><span data-i18n="Загрузка новостей…">Загрузка новостей…</span></td></tr></tbody></table>
   </header>
   <p id="notice" role="status" aria-live="polite" hidden></p>
-  <noscript><p>Для форм и локальной хэш-капчи необходим JavaScript. Вычисления выполняются только после нажатия кнопки проверки. JavaScript is required for forms and the local hash check.</p></noscript>
+  <noscript><p>Для форм и локальной хэш-капчи необходим JavaScript. Вычисления и отправка запускаются кнопкой Post. JavaScript is required for forms and the local hash check.</p></noscript>
   <div class="title" id="page-title"><span data-i18n="Публикации и управление">Публикации и управление</span></div>
   <table class="main-layout"><tbody><tr>
     <td class="sidebar">
@@ -88,16 +88,13 @@
                 </div>
                 <ul id="file-list"></ul>
               </td>
-              <td class="composer-options"><button id="post-submit" type="submit" disabled><span data-i18n="Запостить">Запостить</span></button></td>
+              <td class="composer-options"><button id="post-submit" type="submit" disabled>Post</button></td>
             </tr>
           </tbody></table>
-          <fieldset class="pow-box"><legend><span data-i18n="Turnstile-проверка">Turnstile-проверка</span></legend>
-            <p></p>
+          <div class="pow-box">
             <p id="cooldown" role="status"></p>
-            <button id="pow-start" type="button" disabled><span data-i18n="Вычислить проверку">Вычислить проверку</span></button>
-            <button id="pow-cancel" type="button" hidden><span data-i18n="Отменить">Отменить</span></button>
             <span id="pow-status" role="status" aria-live="polite"><span data-i18n="Загрузка условий публикации…">Загрузка условий публикации…</span></span>
-          </fieldset>
+          </div>
           <p id="post-result" role="status" aria-live="polite"></p>
         </form>
       </section>

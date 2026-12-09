@@ -1,5 +1,11 @@
 // English system messages. Russian source strings are stable translation keys.
 export default {
+  "Недавние посты": "Recent posts",
+  "Текст поста": "Post text",
+  "Опубликованных постов пока нет.": "No published posts yet.",
+  "Нажмите Post: проверка и отправка выполнятся автоматически.": "Click Post to compute the proof and submit automatically.",
+  "Проверка и отправка…": "Checking and posting…",
+  "Следующая публикация через {seconds} сек.": "You can post again in {seconds} seconds.",
   "Аватарка: до {max} байт; JPEG, PNG, GIF, WebP.": "Avatar: up to {max} bytes; JPEG, PNG, GIF, WebP.",
   "Файлов: до {count}; на файл: {file} байт; всего: {total} байт.": "Files: up to {count}; per file: {file} bytes; total: {total} bytes.",
   "До {max} байт UTF-8. Описание видно всем, HTML не поддерживается.": "Up to {max} UTF-8 bytes. Your description is public; HTML is not supported.",

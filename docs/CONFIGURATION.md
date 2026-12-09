@@ -29,6 +29,7 @@
 | Группа | Параметры |
 |---|---|
 | Название и подвал | `forum_name`, `forum_footer` |
+| Недавние посты | `recent_posts_limit` (1–10, по умолчанию 10) |
 | Хранилище | `storage`, `database` |
 | Вход | `secure_cookie`, `session_lifetime` (секунды) |
 | Публикация | `posting_guest_interval`, `posting_user_interval` (секунды) |

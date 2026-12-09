@@ -9,6 +9,7 @@ $storage = $env('FORBIRDS_STORAGE', dirname(__DIR__) . '/storage');
 $config = [
     'forum_name' => 'ForBirds',
     'forum_footer' => 'ForBirds Software 1.0',
+    'recent_posts_limit' => 10, // Верхняя таблица главной/раздела, максимум 10.
     'storage' => $storage,
     'database' => $storage . '/forum.sqlite',
     'secure_cookie' => $env('FORBIRDS_SECURE_COOKIE', '1') !== '0', // Только HTTPS в production.
@@ -55,6 +56,7 @@ $config = [
 
 // Защитные границы: неверная конфигурация вызывает ошибку вместо незаметного отключения защиты.
 $ranges = [
+    'recent_posts_limit' => [1, 10],
     'session_lifetime' => [60, 31536000],
     'posting_guest_interval' => [1, 86400], 'posting_user_interval' => [1, 86400],
     'pow_difficulty' => [8, 24], 'pow_lifetime' => [10, 86400],

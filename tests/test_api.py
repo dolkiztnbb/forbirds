@@ -1321,6 +1321,64 @@ class ApiTests(unittest.TestCase):
             self.ok(self.mod.request('GET', hidden, headers={'Range': 'bytes=0-9'}), 206)
         self.ok(self.guest.request('HEAD', '/api/threads'), 405)
 
+    def test_recent_posts_table_limit_section_order_excerpts_and_reply_location(self):
+        self.assertEqual(self.ok(self.guest.get('/api/posts/recent'))['items'], [])
+        root = self.topic(title='Недавняя тема ' * 4, body='Не отмечена для главной')
+        other_section = self.ok(self.admin.post('/api/sections', {'slug': 'recent-other', 'title': 'Другой раздел'}), 201)['id']
+        other = self.topic(section_id=other_section, title='Other recent section')
+        ids = []
+        with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+            for index in range(25):
+                cursor = db.execute("INSERT INTO posts(thread_id,is_root,body,status) VALUES (?,0,?,'approved')",
+                                    [root['thread_id'], 'Текст   ответа\n' + str(index) + 'я' * 90])
+                ids.append(cursor.lastrowid)
+        db.close()
+        rows = self.ok(self.guest.get('/api/posts/recent?limit=999'))['items']
+        self.assertEqual(len(rows), 10, 'caller cannot exceed the configured ten-row cap')
+        self.assertEqual([row['id'] for row in rows], list(reversed(ids[-10:])))
+        for row in rows:
+            self.assertEqual(row['section_id'], self.section)
+            self.assertEqual(row['section_title'], 'Общий раздел')
+            self.assertLessEqual(len(row['excerpt']), 50)
+            self.assertNotIn('\n', row['excerpt'])
+            self.assertNotIn('  ', row['excerpt'])
+            self.assertEqual(row['url'], '/post.html?post=' + str(row['id']))
+        target = self.ok(self.guest.get(f'/api/posts/{ids[-1]}/location'))
+        self.assertEqual(target['page'], 2)
+        self.assertIn('#post-' + str(ids[-1]), target['url'])
+        filtered = self.ok(self.guest.get('/api/posts/recent?section_id=' + str(other_section)))['items']
+        self.assertEqual([row['id'] for row in filtered], [other['post_id']])
+        self.assertEqual(filtered[0]['section_title'], 'Другой раздел')
+        self.assertEqual(self.ok(self.guest.get('/api/posts/recent?section_id=999999999'))['items'], [])
+        for suffix in ['0', 'abc', '-1']:
+            self.ok(self.guest.get('/api/posts/recent?section_id=' + suffix), 422)
+        self.ok(self.guest.get('/api/posts/recent?section_id[]=1'), 422)
+
+    def test_recent_posts_never_exposes_unpublished_restricted_posts_or_their_replies(self):
+        root = self.topic(title='PRIVATE-RECENT-ROOT')
+        reply = self.ok(self.mod.post(f'/api/threads/{root["thread_id"]}/replies', {'body': 'PRIVATE-RECENT-REPLY'}), 201)
+        pending = self.topic(self.normal, title='PRIVATE-RECENT-PENDING')
+        clients = [self.guest, self.normal, self.mod, self.admin]
+        for client in clients:
+            ids = [row['id'] for row in self.ok(client.get('/api/posts/recent'))['items']]
+            self.assertIn(reply['post_id'], ids)
+            self.assertNotIn(pending['post_id'], ids)
+        for column, value in [('status', 'pending'), ('status', 'rejected'), ('status', 'deleted'), ('is_hidden', 1), ('is_blocked', 1)]:
+            with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+                db.execute("UPDATE posts SET status='approved',is_hidden=0,is_blocked=0 WHERE id=?", [root['post_id']])
+                db.execute(f'UPDATE posts SET {column}=? WHERE id=?', [value, root['post_id']])
+            db.close()
+            for client in clients:
+                self.assertEqual(self.ok(client.get('/api/posts/recent'))['items'], [], (column, value))
+        with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+            db.execute("UPDATE posts SET status='approved',is_hidden=0,is_blocked=0 WHERE id=?", [root['post_id']])
+            db.execute('UPDATE posts SET is_hidden=1 WHERE id=?', [reply['post_id']])
+        db.close()
+        for client in clients:
+            self.assertEqual([row['id'] for row in self.ok(client.get('/api/posts/recent'))['items']], [root['post_id']])
+        self.assertEqual([row['id'] for row in self.ok(self.admin.request('GET', '/api/posts/recent',
+            headers={'X-ForBirds-Public-View': '1'}))['items']], [root['post_id']])
+
     def test_sections_recent_five_roots_and_replies_visibility(self):
         root = self.topic()
         tid = root['thread_id']

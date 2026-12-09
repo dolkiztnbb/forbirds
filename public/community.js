@@ -88,7 +88,7 @@ export function communityUI({ api, post, viewer, restricted, presentation, setti
     const sort = select({ newest: t('Недавно зарегистрировались'), posts: t('Больше всего постов'), name: t('По имени') }, params.get('sort') || 'newest'); sort.name = 'sort';
     const submit = el('button', t('Найти пользователей')); submit.type = 'submit';
     form.append(hidden, field(t('Поиск по людям'), search), field(t('Сортировка'), sort), submit);
-    root.append(el('p', t('Все пользователи форума. В статистике учитываются только публичные опубликованные посты.'), 'community-intro'), form);
+    // root.append(el('p', t('Все пользователи форума. В статистике учитываются только публичные опубликованные посты.'), 'community-intro'), form);
     const q = new URLSearchParams({ q: search.value, sort: sort.value, page: params.get('page') || '1', limit: '20' });
     const data = await api('/users?' + q), grid = el('div', null, 'people-grid');
     for (const user of data.items) {
@@ -103,7 +103,7 @@ export function communityUI({ api, post, viewer, restricted, presentation, setti
   }
   async function messages(root, params, live) {
     const state = await api('/community/state'); updateBadge(state);
-    root.append(el('p', t('Переписка доставляется без премодерации. Доступ есть только у участников; по жалобе персонал увидит лишь приложенное сообщение. Сквозного шифрования нет.'), 'community-intro'));
+    // root.append(el('p', t(''), 'community-intro'));
     const toolbar = el('div', null, 'community-actions');
     toolbar.append(a(t('Входящие'), '/community.html?view=messages'), a(t('Архив'), '/community.html?view=messages&archived=1'), a(t('Новый диалог'), '/community.html?view=people'));
     const messageSettings = btn(state.dm_enabled ? t('Отключить входящие сообщения') : t('Включить входящие сообщения'), async b => {

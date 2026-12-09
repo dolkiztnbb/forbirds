@@ -29,9 +29,9 @@ const admin = () => staff() && me.role === 'admin';
 const privacyNotice = document.createElement('details'); privacyNotice.className = 'privacy-notice';
 const privacySummary = document.createElement('summary'); privacySummary.textContent = t('Приватность и защита от спама');
 const privacyText = document.createElement('p');
-privacyText.textContent = t('Для борьбы со спамом сохраняются IP публикаций, случайный cookie ID и хэш отпечатка браузера (Canvas/WebGL). Это не аппаратный ID. IP доступны только администратору с включённым показом; доступ журналируется. Срок хранения IP — 30 дней при ежедневной очистке.');
-privacyText.textContent += ' ' + t('Распознанным подключениям Tor/I2P доступно только чтение. Попытка записи сохраняет запрет для браузера и уже вошедшего аккаунта; ограничения и история их снятия хранятся для проверки администратором.');
-privacyNotice.append(privacySummary, privacyText); document.querySelector('header').after(privacyNotice);
+// privacyText.textContent = t('Для борьбы со спамом сохраняются IP публикаций, случайный cookie ID и хэш отпечатка браузера (Canvas/WebGL). Это не аппаратный ID. IP доступны только администратору с включённым показом; доступ журналируется. Срок хранения IP — 30 дней при ежедневной очистке.');
+// privacyText.textContent += ' ' + t('Распознанным подключениям Tor/I2P доступно только чтение. Попытка записи сохраняет запрет для браузера и уже вошедшего аккаунта; ограничения и история их снятия хранятся для проверки администратором.');
+// privacyNotice.append(privacySummary, privacyText); document.querySelector('header').after(privacyNotice);
 const signal = browserSignal();
 const moderation = moderationUI({ node, button, link, api, post: (...args) => post(...args), notify,
   refresh: async () => { await loadView(); await loadNews(); await loadSections(); }, staff, admin });
@@ -773,8 +773,8 @@ async function loadProfile() {
     select.onchange = preview; preview();
     $('#profile-flag-help').textContent = flags.length ? t("Флаг отображается в профиле и возле ваших сообщений. Выбор необязателен.") : t("В папке флагов пока нет доступных изображений.");
   }
-  $('#profile-posts-note').textContent = staff() ? t("Вам как сотруднику видны все статусы сообщений.")
-    : own ? t("Здесь также видны ваши ожидающие проверки сообщения в доступных вам темах.") : t("Только опубликованные сообщения в открытых для просмотра темах.");
+  // $('#profile-posts-note').textContent = staff() ? t("Вам как сотруднику видны все статусы сообщений.")
+  //   : own ? t("Здесь также видны ваши ожидающие проверки сообщения в доступных вам темах.") : t("Только опубликованные сообщения в открытых для просмотра темах.");
   const container = $('#profile-posts'); container.replaceChildren();
   if (!data.items.length) empty(container, t("Нет доступных сообщений."));
   else {

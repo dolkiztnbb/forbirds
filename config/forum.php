@@ -49,7 +49,7 @@ $config = [
         'write' => [120, 60], 'pow' => [20, 60], 'post' => [10, 60],
         'register' => [5, 3600], 'login' => [10, 900], 'avatar' => [10, 60],
         'translation' => [10, 60], 'direct-message' => [15, 60], 'report' => [10, 3600],
-        'site-update' => [5, 300],
+        'site-update' => [5, 300], 'reaction' => [30, 60],
     ],
 ];
 
@@ -74,6 +74,9 @@ foreach (['forum_name', 'forum_footer'] as $key) {
     if (!is_string($config[$key]) || trim($config[$key]) === '' || strlen($config[$key]) > 500) throw new RuntimeException('Invalid forum setting: ' . $key);
 }
 if ($config['max_post_bytes'] < $config['max_file_bytes']) throw new RuntimeException('max_post_bytes must be >= max_file_bytes');
+foreach (['write', 'pow', 'post', 'register', 'login', 'avatar', 'translation', 'direct-message', 'report', 'site-update', 'reaction'] as $scope) {
+    if (!isset($config['rate_limits'][$scope])) throw new RuntimeException('Missing rate limit: ' . $scope);
+}
 foreach ($config['rate_limits'] as $scope => $rule) {
     if (!is_array($rule) || count($rule) !== 2 || !is_int($rule[0]) || $rule[0] < 1 || $rule[0] > 100000
         || !is_int($rule[1]) || $rule[1] < 1 || $rule[1] > 86400) throw new RuntimeException('Invalid rate limit: ' . $scope);

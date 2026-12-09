@@ -1,6 +1,7 @@
 """Central settings are validated, honored by server components and safely exposed."""
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -67,6 +68,20 @@ class ForumConfigTests(unittest.TestCase):
                                ('FORBIRDS_LIVE_MAX_STREAMS', '999')]:
                 result = self.php("try { require 'config/forum.php'; echo 'accepted'; } catch (RuntimeException $e) { echo 'rejected'; }", directory, **{key: value})
                 self.assertEqual(result.stdout, 'rejected', key)
+
+    def test_every_rate_limit_call_has_one_argument_and_a_configured_rule(self):
+        scopes = set()
+        for path in (ROOT / 'src').glob('*.php'):
+            for call in re.finditer(r"\$this->rateLimit\(([^)]*)\)", path.read_text()):
+                self.assertRegex(call.group(1), r"^'[-a-z]+'$", str(path) + ': obsolete rateLimit signature')
+                scopes.add(call.group(1).strip("'"))
+        self.assertIn('reaction', scopes)
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.php("$c = require 'config/forum.php'; echo json_encode($c['rate_limits']);", directory)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            rules = json.loads(result.stdout)
+            self.assertTrue(scopes <= rules.keys(), 'missing scopes: ' + str(scopes - rules.keys()))
+            self.assertEqual(rules['reaction'], [30, 60])
 
     def test_config_is_not_a_public_route(self):
         with tempfile.TemporaryDirectory() as directory:

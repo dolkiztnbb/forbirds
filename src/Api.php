@@ -1077,6 +1077,7 @@ final class Api
 
     private function rateLimit(string $scope): void
     {
+        if (!isset($this->config['rate_limits'][$scope])) throw new RuntimeException('Missing rate limit: ' . $scope);
         [$limit, $seconds] = $this->config['rate_limits'][$scope];
         // Do not trust client-supplied X-Forwarded-For. Configure the web server's trusted proxy instead.
         $key = trim(file_get_contents($this->config['storage'] . '/app.key'));

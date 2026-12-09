@@ -43,7 +43,7 @@
 | IP-лимиты | `rate_limits`: область → `[число запросов, окно в секундах]` |
 
 Области IP-лимитов: `write`, `pow`, `post`, `register`, `login`, `avatar`,
-`translation`, `direct-message`, `report`, `site-update`. Общий `write` действует
+`translation`, `direct-message`, `report`, `site-update`, `reaction`. Общий `write` действует
 вместе с профильным лимитом. Пользовательские квоты ЛС/жалоб действуют независимо
 от IP-квот, в транзакциях БД. Все квоты положительные: ноль не отключает защиту.
 

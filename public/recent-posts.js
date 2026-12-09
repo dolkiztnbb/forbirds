@@ -11,7 +11,7 @@ const shorten = (value, limit) => {
   return chars.length > limit ? chars.slice(0, limit - 1).join('') + '…' : value;
 };
 export function renderRecentPosts(container, items, { showSection }) {
-  const heading = text('div', t('Недавние посты'), 'sub recent-posts-heading');
+  const heading = text('div', t('Недавние посты'), 'sub');
   const table = text('table', null, 'table recent-posts-table');
   const head = text('thead'), labels = text('tr');
   for (const [label, cls] of [['Заголовок', 'recent-title'], ['Текст поста', 'recent-excerpt'], ...(showSection ? [['Раздел', 'recent-section']] : [])]) {

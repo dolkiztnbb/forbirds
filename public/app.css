@@ -412,3 +412,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   .community-tabs a { padding: 8px 9px; font-size: 12px; }
   .report-detail { padding: 12px; }
 }
+
+/* Recent posts sit above the feed's scrolling area, matching the original table layout. */
+.recent-posts-heading { line-height: 30px; }
+.recent-posts-table { width: 100%; table-layout: fixed; }
+.recent-posts-table .recent-title, .recent-posts-table .recent-section { width: 200px; box-sizing: border-box; }
+.recent-posts-table th, .recent-posts-table td { overflow-wrap: anywhere; padding: 3px; }
+.recent-posts-table td { border: 1px solid #333; background-color: #e6e2e2; }
+@media (max-width: 700px) {
+  .recent-posts-table .recent-title, .recent-posts-table .recent-section { width: 28%; }
+}

@@ -27,7 +27,7 @@ trait Reactions
         $file = $this->text('reaction', 0, 100);
         // Empty string removes a vote, even if its image has been removed from the catalog.
         if ($file !== '' && !(new ReactionCatalog())->find($file)) $this->invalid('Неизвестная реакция.');
-        $this->rateLimit('reaction', 30, 60);
+        $this->rateLimit('reaction');
         return $this->transaction(function () use ($id, $file, $user) {
             $post = $this->visiblePost($id);
             $root = $this->one('SELECT p.status,t.is_locked,s.is_archived FROM posts p JOIN threads t ON t.id=p.thread_id JOIN sections s ON s.id=t.section_id WHERE p.thread_id=? AND p.is_root=1', [$post['thread_id']]);

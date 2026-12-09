@@ -18,6 +18,7 @@ trait Community
                         session_id($sessionId);
                         if (!session_start(['read_and_close' => true])) throw new \RuntimeException('Cannot read community session.');
                     }
+                    AuthSession::expire();
                     $this->user = isset($_SESSION['user_id']) ? $this->one('SELECT * FROM users WHERE id=?', [$_SESSION['user_id']]) : null;
                     return hash('sha256', json_encode($this->user, JSON_THROW_ON_ERROR));
                 }, fn (): array => $this->communityState()
@@ -149,12 +150,12 @@ trait Community
     private function sendMessage(?int $id): array
     {
         $user = $this->requireUser();
-        $body = $this->text('body', 1, 8000);
+        $body = $this->text('body', 1, $this->config['dm_body_max']);
         $nonce = $this->text('client_nonce', 0, 64, '');
         if ($nonce !== '' && !preg_match('/\A[a-zA-Z0-9_-]{16,64}\z/', $nonce)) throw new ApiError(422, 'invalid_message_nonce', 'Некорректный ключ отправки.');
         $recipient = $id === null ? $this->positiveInt($this->input['recipient_id'] ?? null) : $this->dmPeer($this->conversationMember($id));
         if ($recipient === (int) $user['id']) throw new ApiError(422, 'self_message', 'Нельзя отправить сообщение самому себе.');
-        $this->rateLimit('direct-message', 15, 60);
+        $this->rateLimit('direct-message');
         return $this->transaction(function () use ($user, $body, $recipient, $id, $nonce) {
             // Acquire the write lock before checking quotas, blocks and pair uniqueness.
             $this->run('UPDATE users SET dm_enabled=dm_enabled WHERE id=?', [$user['id']]);
@@ -167,14 +168,14 @@ trait Community
                 }
             }
             if (!$this->canMessage((int) $user['id'], $recipient)) throw new ApiError(403, 'messages_unavailable', 'Отправка этому пользователю недоступна.');
-            if ((int) $this->one('SELECT count(*) AS total FROM dm_messages WHERE sender_id=? AND created_at>?', [$user['id'], time()-60])['total'] >= 10) {
-                throw new ApiError(429, 'message_rate_limited', 'Слишком много личных сообщений. Повторите позже.', 60);
+            if ((int) $this->one('SELECT count(*) AS total FROM dm_messages WHERE sender_id=? AND created_at>?', [$user['id'], time()-$this->config['dm_user_window']])['total'] >= $this->config['dm_user_limit']) {
+                throw new ApiError(429, 'message_rate_limited', 'Слишком много личных сообщений. Повторите позже.', $this->config['dm_user_window']);
             }
             $low = min((int) $user['id'], $recipient); $high = max((int) $user['id'], $recipient);
             $conversation = $this->one('SELECT id FROM dm_conversations WHERE user_low=? AND user_high=?', [$low, $high]);
             if (!$conversation) {
-                if ((int) $this->one('SELECT count(*) AS total FROM dm_conversations WHERE created_by=? AND created_at>?', [$user['id'], time()-86400])['total'] >= 20) {
-                    throw new ApiError(429, 'conversation_rate_limited', 'Слишком много новых диалогов. Повторите позже.', 3600);
+                if ((int) $this->one('SELECT count(*) AS total FROM dm_conversations WHERE created_by=? AND created_at>?', [$user['id'], time()-$this->config['dm_new_pairs_window']])['total'] >= $this->config['dm_new_pairs_limit']) {
+                    throw new ApiError(429, 'conversation_rate_limited', 'Слишком много новых диалогов. Повторите позже.', $this->config['dm_new_pairs_window']);
                 }
                 $this->run('INSERT INTO dm_conversations(user_low,user_high,created_by,created_at) VALUES (?,?,?,?)', [$low, $high, $user['id'], time()]);
                 $cid = (int) $this->db->lastInsertId();
@@ -233,7 +234,7 @@ trait Community
     {
         $user = $this->requireUser();
         $type = $this->text('target_type', 1, 12); $id = $this->positiveInt($this->input['target_id'] ?? null);
-        $category = $this->text('category', 1, 16); $description = $this->text('description', 10, 4000);
+        $category = $this->text('category', 1, 16); $description = $this->text('description', 10, $this->config['report_body_max']);
         if (!in_array($category, ['spam','abuse','threats','illegal','privacy','other'], true)) throw new ApiError(422, 'invalid_report', 'Некорректная категория жалобы.');
         if ($type === 'post') {
             $post = $this->visiblePost($id);
@@ -250,12 +251,12 @@ trait Community
             $sender = $this->one('SELECT username FROM users WHERE id=?', [$message['sender_id']]);
             $snapshot = ['body' => $message['body'], 'author' => $sender['username'], 'message_id' => $id, 'created_at' => $message['created_at']];
         } else throw new ApiError(422, 'invalid_report', 'Некорректный объект жалобы.');
-        $this->rateLimit('report', 10, 3600);
+        $this->rateLimit('report');
         return $this->transaction(function () use ($user, $type, $id, $category, $description, $snapshot) {
             $this->run('UPDATE users SET dm_enabled=dm_enabled WHERE id=?', [$user['id']]);
             $duplicate = $this->one("SELECT id FROM reports WHERE reporter_id=? AND target_type=? AND target_id=? AND status IN ('open','in_progress')", [$user['id'], $type, $id]);
             if ($duplicate) throw new ApiError(409, 'duplicate_report', 'Ваша жалоба на этот объект уже рассматривается.');
-            if ((int) $this->one('SELECT count(*) AS total FROM reports WHERE reporter_id=? AND created_at>?', [$user['id'], time()-3600])['total'] >= 5) throw new ApiError(429, 'report_rate_limited', 'Слишком много жалоб. Повторите позже.', 3600);
+            if ((int) $this->one('SELECT count(*) AS total FROM reports WHERE reporter_id=? AND created_at>?', [$user['id'], time()-$this->config['report_user_window']])['total'] >= $this->config['report_user_limit']) throw new ApiError(429, 'report_rate_limited', 'Слишком много жалоб. Повторите позже.', $this->config['report_user_window']);
             $this->run('INSERT INTO reports(reporter_id,target_type,target_id,category,description,snapshot,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)', [$user['id'], $type, $id, $category, $description, json_encode($snapshot, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), time(), time()]);
             $rid = (int) $this->db->lastInsertId();
             $this->run("INSERT INTO report_events(report_id,actor_id,status,created_at) VALUES (?,?,'open',?)", [$rid, $user['id'], time()]);
@@ -269,7 +270,7 @@ trait Community
         $actor = $this->requireStaff(); $version = $this->positiveInt($this->input['version'] ?? null);
         $status = $this->text('status', 1, 16); $assignment = $this->text('assignment', 1, 12, 'keep');
         if (!in_array($status, ['open','in_progress','resolved','dismissed'], true) || !in_array($assignment, ['keep','me','unassigned'], true)) throw new ApiError(422, 'invalid_report', 'Некорректное действие с жалобой.');
-        $note = $this->text('note', 0, 4000, ''); $staffNote = $this->text('staff_note', 0, 4000, '');
+        $note = $this->text('note', 0, $this->config['report_body_max'], ''); $staffNote = $this->text('staff_note', 0, $this->config['report_body_max'], '');
         if (in_array($status, ['resolved','dismissed'], true) && strlen($note) < 3) throw new ApiError(422, 'report_resolution', 'Добавьте ответ заявителю перед закрытием жалобы.');
         return $this->transaction(function () use ($id, $actor, $version, $status, $assignment, $note, $staffNote) {
             $this->run('UPDATE users SET dm_enabled=dm_enabled WHERE id=?', [$actor['id']]);

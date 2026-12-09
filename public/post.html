@@ -37,7 +37,7 @@
     <table class="table news-table"><tbody id="news"><tr><td><span data-i18n="Загрузка новостей…">Загрузка новостей…</span></td></tr></tbody></table>
   </header>
   <p id="notice" role="status" aria-live="polite" hidden></p>
-  <noscript><p>Для форм и локальной хэш-капчи необходим JavaScript. Вычисления выполняются только после нажатия кнопки проверки. JavaScript is required for forms and the local hash check.</p></noscript>
+  <noscript><p>Для форм и локальной хэш-капчи необходим JavaScript. Вычисления и отправка запускаются кнопкой Post. JavaScript is required for forms and the local hash check.</p></noscript>
   <div class="title" id="page-title"><span data-i18n="Просмотр темы">Просмотр темы</span></div>
   <table class="main-layout"><tbody><tr>
     <td class="sidebar">
@@ -85,21 +85,18 @@
                   <label><span data-i18n="Перетащите или вставьте файлы сюда">Перетащите или вставьте файлы сюда</span>
                     <input id="file-input" type="file" multiple accept=".jpg,.jpeg,.png,.gif,.webp,.mp4,.webm,.mp3,.mp2,.flac,.wav,.ogg,.oga,.opus,.m4a,.m4b,.aac,.aif,.aiff,.wma,.weba,.swf,.txt,.pdf,.zip">
                   </label>
-                  <small><span data-i18n="До 10 файлов, 5 МиБ каждый, 20 МиБ суммарно.">До 10 файлов, 5 МиБ каждый, 20 МиБ суммарно.</span></small>
+                  <small data-upload-limits><span data-i18n="До 10 файлов, 5 МиБ каждый, 20 МиБ суммарно.">До 10 файлов, 5 МиБ каждый, 20 МиБ суммарно.</span></small>
                 </div>
                 <ul id="file-list"></ul>
               </td>
               <td class="composer-options"><label><input name="sage" type="checkbox"><span data-i18n="Не поднимать тему (sage)">Не поднимать тему (sage)</span></label>
-                <button id="post-submit" type="submit" disabled><span data-i18n="Запостить">Запостить</span></button></td>
+                <button id="post-submit" type="submit" disabled>Post</button></td>
             </tr>
           </tbody></table>
-          <fieldset class="pow-box"><legend><span data-i18n="Turnstile-проверка">Turnstile-проверка</span></legend>
-            <p></p>
+          <div class="pow-box">
             <p id="cooldown" role="status"></p>
-            <button id="pow-start" type="button" disabled><span data-i18n="Вычислить проверку">Вычислить проверку</span></button>
-            <button id="pow-cancel" type="button" hidden><span data-i18n="Отменить">Отменить</span></button>
             <span id="pow-status" role="status" aria-live="polite"><span data-i18n="Загрузка условий публикации…">Загрузка условий публикации…</span></span>
-          </fieldset>
+          </div>
           <p id="post-result" role="status" aria-live="polite"></p>
         </form>
       </section>
@@ -110,7 +107,7 @@
   <footer>
     <div class="title"><span data-i18n="Информация">Информация</span></div>
     <table class="footer-table"><tbody><tr>
-      <td><hr></td><td>ForBirds Software 1.0</td><td><hr></td>
+      <td><hr></td><td data-forum-footer>ForBirds Software 1.0</td><td><hr></td>
     </tr></tbody></table>
   </footer>
 </body>

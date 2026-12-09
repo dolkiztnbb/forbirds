@@ -31,7 +31,7 @@ jobs:
           git diff --exit-code -- public/markdown.js
           npx playwright-core install --with-deps chromium
       - name: Syntax check
-        run: find src public bin -name '*.php' -print0 | xargs -0 -n1 php -l
+        run: find src public bin config -name '*.php' -print0 | xargs -0 -n1 php -l
       - name: HTTP integration tests
         env:
           FORBIRDS_BROWSER: ${{ matrix.php == '8.5' && '1' || '0' }}

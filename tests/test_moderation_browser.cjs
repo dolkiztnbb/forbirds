@@ -25,6 +25,31 @@ const { chromium } = require('playwright-core');
     }
     return p;
   }
+  async function noModerationUI(p) {
+    await p.locator('html.presentation-ready').waitFor({ state: 'attached' });
+    assert.equal(await p.locator('.mod-tools, .moderation-console, .post-identity, #move-dialog, #show-identity, .site-update-panel').count(), 0,
+      'no dynamic staff UI, including empty fieldsets, for ordinary viewers');
+    for (const selector of ['#queue-link', '#queue-tab', '#publish-flags', '#falseflag-controls', '#section-admin']) {
+      assert.equal(await p.locator(selector).isVisible(), false, selector + ' must stay hidden');
+    }
+    assert.equal(await p.locator('#thread-settings input, #reports-link, a[href="/community.html?view=reports"], .staff-note').count(), 0);
+  }
+  async function checkOrdinaryViewer(p) {
+    for (const path of ['/dashboard.html', `/profile.html?id=${data.profile_id}`, `/post.html?id=${data.a.thread_id}`, '/community.html?view=reports&report=1']) {
+      await p.goto(base + path);
+      await noModerationUI(p);
+      if (path.includes('view=reports')) {
+        assert.equal(await p.locator('.community-filters, .report-detail, .report-evidence, .reports-list').count(), 0,
+          'a direct staff-report URL must not build any staff workspace');
+      }
+    }
+    for (const path of ['/api/moderation/queue', '/api/moderation/audit', '/api/moderation/archive', '/api/moderation/restricted',
+      '/api/moderation/media-bans', '/api/moderation/description-bans', '/api/moderation/identity-bans', '/api/moderation/network-bans',
+      '/api/moderation/reports', '/api/admin/falseflags', '/api/admin/update', `/api/posts/${data.a.post_id}/identity`]) {
+      const response = await p.request.get(base + path);
+      assert.ok([401, 403].includes(response.status()), 'server must deny ' + path + ': ' + response.status());
+    }
+  }
   try {
     const mod = await page('moderator');
     await mod.goto(base + `/post.html?id=${data.a.thread_id}`);
@@ -85,6 +110,9 @@ const { chromium } = require('playwright-core');
     await guest.goto(base + `/post.html?id=${data.a.thread_id}`);
     await guest.locator('#thread .post-body').waitFor();
     assert.equal(await guest.locator('.post-identity, .file-tools button').count(), 0);
+    await checkOrdinaryViewer(guest);
+    await guest.goto(base + `/post.html?id=${data.a.thread_id}`);
+    await guest.locator('#thread .post-body').waitFor();
     // Independent post visibility controls, with real server-side access revocation.
     await mod.goto(base + `/post.html?id=${data.a.thread_id}`);
     const rootButton = name => mod.locator(`#post-${data.a.post_id}`).getByRole('button', { name, exact: true });
@@ -101,8 +129,10 @@ const { chromium } = require('playwright-core');
     assert.equal((await guest.request.get(base + `/api/posts/${data.a.post_id}`)).status(), 200);
     // Profile controls: global description/avatar bans and per-user field locks.
     const owner = await page('normal');
+    await checkOrdinaryViewer(owner);
     await owner.goto(base + `/profile.html?id=${data.profile_id}`);
     await owner.locator('#profile-editor').waitFor();
+    await noModerationUI(owner);
     const avatarURL = await owner.locator('#profile-avatar').getAttribute('src');
     const savedAvatar = await (await owner.request.get(base + avatarURL)).body();
     await mod.goto(base + `/profile.html?id=${data.profile_id}`);

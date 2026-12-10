@@ -59,7 +59,7 @@ final class Api
             }
             $this->network->assertWritable();
             $this->input = $this->readInput();
-            $this->rateLimit('write', 120, 60);
+            $this->rateLimit('write');
             if (!$this->isStaff() && !in_array($path, ['/api/auth/login', '/api/auth/logout'], true)) $this->identity->assertAllowed();
             if ($this->user && $this->user['is_banned'] && $path !== '/api/auth/logout') {
                 throw new ApiError(403, 'banned', 'Аккаунт заблокирован.');
@@ -77,6 +77,7 @@ final class Api
                             session_id($sessionId);
                             if (!session_start(['read_and_close' => true])) throw new RuntimeException('Cannot read stream session.');
                         }
+                        AuthSession::expire();
                         $this->user = !$public && isset($_SESSION['user_id']) ? $this->one('SELECT * FROM users WHERE id=?', [$_SESSION['user_id']]) : null;
                         return hash('sha256', json_encode([$this->user, $public ? false : $this->privacyEnabled()], JSON_THROW_ON_ERROR));
                     },
@@ -88,7 +89,7 @@ final class Api
             $extra = $this->moderationGet($path);
             if ($extra !== null) return $extra;
             if ($path === '/api/session') {
-                return ['csrf_token' => $_SESSION['csrf'], 'user' => $this->publicUser($this->user, true), 'privacy_enabled' => $this->privacyEnabled(), 'read_only' => $this->network->readOnly()];
+                return ['csrf_token' => $_SESSION['csrf'], 'user' => $this->publicUser($this->user, true), 'privacy_enabled' => $this->privacyEnabled(), 'read_only' => $this->network->readOnly(), 'settings' => $this->publicSettings()];
             }
             if ($path === '/api/posting-status') {
                 return (new PostingGuard($this->db, $this->config, $this->user))->status();
@@ -104,6 +105,7 @@ final class Api
             if ($path === '/api/sections') {
                 return $this->sectionsWithRecentPosts();
             }
+            if ($path === '/api/posts/recent') return $this->recentPosts();
             if ($path === '/api/threads') {
                 return $this->listThreads();
             }
@@ -156,7 +158,7 @@ final class Api
             if ($extra !== null) return $extra;
             if (preg_match('~^/api/posts/([1-9][0-9]*)/reactions$~D', $path, $m)) return $this->react((int) $m[1]);
             if ($path === '/api/pow/challenge') {
-                $this->rateLimit('pow', 20, 60);
+                $this->rateLimit('pow');
                 return (new PostingGuard($this->db, $this->config, $this->user))->issue();
             }
             if ($path === '/api/auth/register') {
@@ -232,7 +234,7 @@ final class Api
 
     private function register(): array
     {
-        $this->rateLimit('register', 5, 3600);
+        $this->rateLimit('register');
         $username = $this->text('username', 3, 32);
         if (!preg_match('/\A[a-zA-Z0-9_]+\z/', $username)) {
             $this->invalid('Имя: латинские буквы, цифры и _.');
@@ -255,7 +257,7 @@ final class Api
 
     private function login(): array
     {
-        $this->rateLimit('login', 10, 900);
+        $this->rateLimit('login');
         $username = $this->text('username', 1, 32);
         $password = $this->password();
         $user = $this->one('SELECT * FROM users WHERE username = ?', [$username]);
@@ -277,8 +279,7 @@ final class Api
 
     private function startLogin(int $id): void
     {
-        session_regenerate_id(true);
-        $_SESSION = ['user_id' => $id, 'csrf' => bin2hex(random_bytes(32))];
+        AuthSession::login($id, $this->config['session_lifetime']);
         $this->user = $this->one('SELECT * FROM users WHERE id = ?', [$id]);
     }
 
@@ -319,7 +320,7 @@ final class Api
     {
         $actor = $this->requireUser();
         $description = array_key_exists('description', $this->input)
-            ? $this->text('description', 0, 4000) : null;
+            ? $this->text('description', 0, $this->config['description_max']) : null;
         $flag = null;
         $changeFlag = array_key_exists('flag_file', $this->input);
         if ($changeFlag) {
@@ -340,7 +341,7 @@ final class Api
         }
         $previews = new ImagePreview($this->config['storage'], 'avatars');
         if ($file && ($file['error'] ?? null) !== UPLOAD_ERR_NO_FILE) {
-            $this->rateLimit('avatar', 10, 60);
+            $this->rateLimit('avatar');
             if (!is_int($file['error'] ?? null) || $file['error'] !== UPLOAD_ERR_OK
                 || !is_string($file['tmp_name'] ?? null) || !is_uploaded_file($file['tmp_name'])) {
                 $this->invalid('Не удалось загрузить аватарку. Выберите один файл.');
@@ -349,8 +350,8 @@ final class Api
                 $this->invalid('Нельзя одновременно загрузить и удалить аватарку.');
             }
             $size = filesize($file['tmp_name']);
-            if ($size < 1 || $size > 2 * 1024 * 1024) {
-                throw new ApiError(413, 'avatar_too_large', 'Аватарка должна быть не больше 2 МиБ.');
+            if ($size < 1 || $size > $this->config['avatar_max_bytes']) {
+                throw new ApiError(413, 'avatar_too_large', $this->config['avatar_max_bytes'] === 2097152 ? 'Аватарка должна быть не больше 2 МиБ.' : 'Аватарка: не более ' . $this->config['avatar_max_bytes'] . ' байт.');
             }
             $mime = (new \finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
             if (!ImagePreview::isImage($mime)) {
@@ -473,8 +474,8 @@ final class Api
         if (!preg_match('/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/', $slug)) {
             $this->invalid('slug: строчные латинские буквы, цифры и дефисы.');
         }
-        $title = $this->text('title', 1, 200);
-        $description = $this->text('description', 0, 4000, '');
+        $title = $this->text('title', 1, $this->config['title_max']);
+        $description = $this->text('description', 0, $this->config['description_max'], '');
         return $this->transaction(function () use ($actor, $slug, $title, $description) {
             if ($this->one('SELECT id FROM sections WHERE slug = ?', [$slug])) {
                 throw new ApiError(409, 'slug_taken', 'Такой раздел уже существует.');
@@ -485,6 +486,30 @@ final class Api
             http_response_code(201);
             return $this->one('SELECT * FROM sections WHERE id = ?', [$id]);
         });
+    }
+
+    /** Public-only recent roots AND replies, independently of featured/news and bump order. */
+    private function recentPosts(): array
+    {
+        $where = ["p.status='approved'", "root.status='approved'",
+            'p.is_hidden=0', 'p.is_blocked=0', 'root.is_hidden=0', 'root.is_blocked=0'];
+        $params = [];
+        if (isset($_GET['section_id'])) {
+            $where[] = 't.section_id=?';
+            $params[] = $this->positiveInt($_GET['section_id']);
+        }
+        $items = $this->all("SELECT p.id,p.thread_id,p.is_root,p.created_at,
+                substr(p.body,1,512) AS excerpt,t.title,s.id AS section_id,s.title AS section_title
+            FROM posts p JOIN threads t ON t.id=p.thread_id
+            JOIN sections s ON s.id=t.section_id
+            JOIN posts root ON root.thread_id=t.id AND root.is_root=1
+            WHERE " . implode(' AND ', $where) . ' ORDER BY p.id DESC LIMIT ' . $this->config['recent_posts_limit'], $params);
+        foreach ($items as &$item) {
+            $item['excerpt'] = mb_substr(preg_replace('/\s+/u', ' ', trim($item['excerpt'])), 0, 50, 'UTF-8');
+            // The location endpoint computes reply pagination for the current viewer.
+            $item['url'] = '/post.html?post=' . $item['id'];
+        }
+        return ['items' => $items];
     }
 
     private function listThreads(): array
@@ -520,11 +545,24 @@ final class Api
             ? "(SELECT count(*) FROM posts r WHERE r.thread_id = t.id AND r.is_root = 0 AND r.status = 'pending')" : '0';
         $bumpOrder = "(SELECT coalesce(max(bp.bump_order),0) FROM posts bp WHERE bp.thread_id=t.id AND bp.status='approved' AND bp.is_hidden=0 AND bp.is_blocked=0) DESC, t.id DESC";
         $order = ($this->isStaff() ? "(p.status = 'pending') DESC, (pending_reply_count > 0) DESC, " : '') . $bumpOrder;
-        return $this->page("SELECT t.*, p.id AS post_id, p.body, p.user_id, p.status, u.username,
+        $data = $this->page("SELECT t.*, p.id AS post_id, p.body, p.user_id, p.status, u.username,
             (SELECT count(*) FROM posts r WHERE r.thread_id = t.id AND r.is_root = 0 AND r.status IN $statuses AND $replyVisible) AS reply_count,
             $pendingCount AS pending_reply_count
             FROM threads t JOIN posts p ON p.thread_id = t.id AND p.is_root = 1
             LEFT JOIN users u ON u.id = p.user_id WHERE " . implode(' AND ', $where) . ' ORDER BY ' . $order, $params);
+        if (isset($_GET['include'])) {
+            if ($_GET['include'] !== 'posts') $this->invalid('Некорректный состав ленты.');
+            $ids = array_column($data['items'], 'post_id');
+            $posts = $ids ? $this->all('SELECT p.*,u.username,u.role AS author_role,u.is_banned AS author_banned,
+                u.avatar_name AS author_avatar_name,u.flag_file AS author_flag_file FROM posts p LEFT JOIN users u ON u.id=p.user_id
+                WHERE p.status IN ' . $statuses . ' AND ' . $this->unrestrictedSql('p') . ' AND p.id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')', $ids) : [];
+            $byId = [];
+            foreach ($this->hydratePosts($posts) as $post) $byId[$post['id']] = $post;
+            $data['items'] = array_values(array_filter($data['items'], static fn ($item) => isset($byId[$item['post_id']])));
+            foreach ($data['items'] as &$item) $item['post'] = $byId[$item['post_id']];
+            unset($item);
+        }
+        return $data;
     }
 
     private function thread(int $id): array
@@ -534,22 +572,29 @@ final class Api
         if (!$thread || !$root) {
             $this->notFound();
         }
-        $thread['post'] = $this->postWithAttachments($this->visiblePost((int) $root['id']));
+        $rootPost = $this->visiblePost((int) $root['id']);
         $params = [$id];
         $condition = $this->replyVisibility($params);
         $replies = $this->page("SELECT p.*, u.username, u.role AS author_role, u.is_banned AS author_banned, u.avatar_name AS author_avatar_name, u.flag_file AS author_flag_file
             FROM posts p LEFT JOIN users u ON u.id = p.user_id
             WHERE p.thread_id = ? AND p.is_root = 0 AND $condition ORDER BY p.id", $params);
-        $replies['items'] = array_map(fn ($post) => $this->postWithAttachments($post), $replies['items']);
-        $thread['replies'] = $replies;
+        $tail = [];
         if (isset($_GET['live'])) {
             if ($_GET['live'] !== '1') $this->invalid('Некорректный режим live.');
             // A bounded live tail crosses pagination boundaries without navigating away or exposing hidden posts.
             $tail = $this->all("SELECT p.*,u.username,u.role AS author_role,u.is_banned AS author_banned,u.avatar_name AS author_avatar_name,u.flag_file AS author_flag_file
                 FROM posts p LEFT JOIN users u ON u.id=p.user_id WHERE p.thread_id=? AND p.is_root=0 AND $condition ORDER BY p.id DESC LIMIT 20", $params);
             $thread['section_archived'] = (int) $this->one('SELECT is_archived FROM sections WHERE id=?', [$thread['section_id']])['is_archived'];
-            $thread['live_tail'] = array_map(fn ($post) => $this->postWithAttachments($post), array_reverse($tail));
+            $tail = array_reverse($tail);
             $thread['live_scope'] = hash('sha256', json_encode([$this->publicUser($this->user, true), $this->privacyEnabled()], JSON_THROW_ON_ERROR));
+        }
+        $enriched = [];
+        foreach ($this->hydratePosts([$rootPost, ...$replies['items'], ...$tail]) as $post) $enriched[$post['id']] = $post;
+        $thread['post'] = $enriched[$rootPost['id']];
+        $replies['items'] = array_map(static fn ($post) => $enriched[$post['id']], $replies['items']);
+        $thread['replies'] = $replies;
+        if (isset($_GET['live'])) {
+            $thread['live_tail'] = array_map(static fn ($post) => $enriched[$post['id']], $tail);
             $thread['live_version'] = ThreadEvents::version($thread);
         }
         return $thread;
@@ -557,9 +602,9 @@ final class Api
 
     private function createPost(?int $threadId): array
     {
-        $this->rateLimit('post', 10, 60);
-        $body = $this->text('body', 1, 50000);
-        $title = $threadId === null ? $this->text('title', 1, 200) : null;
+        $this->rateLimit('post');
+        $body = $this->text('body', 1, $this->config['post_body_max']);
+        $title = $threadId === null ? $this->text('title', 1, $this->config['title_max']) : null;
         $sectionId = $threadId === null ? $this->positiveInt($this->input['section_id'] ?? null) : null;
         $news = $this->boolean('is_news', false);
         $featured = $this->boolean('is_featured', false);
@@ -640,6 +685,7 @@ final class Api
                     if (ImagePreview::isImage($file['mime'])) {
                         $previews = new ImagePreview($this->config['storage']);
                         $moved[] = $previews->path($name);
+                        $moved[] = $previews->path($name, 'jpg');
                         $previews->ensure($destination, $name, $file['mime']);
                     }
                     $this->run('INSERT INTO attachments(post_id,storage_name,original_name,mime_type,byte_size,spoiler,sha256,dhash,ahash) VALUES (?,?,?,?,?,?,?,?,?)', [
@@ -741,8 +787,8 @@ final class Api
             if (!$section) {
                 $this->notFound();
             }
-            $title = $this->text('title', 1, 200, $section['title']);
-            $description = $this->text('description', 0, 4000, $section['description']);
+            $title = $this->text('title', 1, $this->config['title_max'], $section['title']);
+            $description = $this->text('description', 0, $this->config['description_max'], $section['description']);
             $archived = (int) $this->boolean('is_archived', (bool) $section['is_archived']);
             $this->run('UPDATE sections SET title = ?, description = ?, is_archived = ? WHERE id = ?', [$title, $description, $archived, $id]);
             $this->audit($actor['id'], 'section.settings', 'section', $id, ['is_archived' => $archived]);
@@ -771,7 +817,7 @@ final class Api
         if (!is_string($target) || !in_array($target, ['en', 'ru'], true)) {
             throw new ApiError(422, 'invalid_translation_target', 'Язык перевода: en или ru.');
         }
-        $this->rateLimit('translation', 10, 60);
+        $this->rateLimit('translation');
         // A slow model must not hold the session lock or a database transaction.
         session_write_close();
         $text = (new PostTranslationCache($this->db, $this->config))->translate($post, $target);
@@ -828,29 +874,46 @@ final class Api
 
     private function postWithAttachments(array $post): array
     {
-        $post['avatar_url'] = $this->avatarUrl($post['user_id'] ?? null, $post['author_avatar_name'] ?? null);
-        $post['flag'] = $this->flags->find($post['author_flag_file'] ?? null);
-        unset($post['moderated_by'], $post['author_avatar_name'], $post['author_flag_file']);
-        $post['reactions'] = $this->reactionSummary((int) $post['id']);
-        $post['attachments'] = [];
-        foreach ($this->all('SELECT * FROM attachments WHERE post_id = ? ORDER BY id', [$post['id']]) as $stored) {
-            $stored = $this->indexedAttachment($stored);
-            $blocked = $stored['sha256'] && (new MediaBans($this->db))->matches($stored);
-            $available = $stored['moderation_state'] === 'visible' && !$blocked;
-            if (!$available && !$this->isStaff()) continue;
-            $file = array_intersect_key($stored, array_flip(['id','original_name','mime_type','byte_size','spoiler','moderation_state']));
-            $file['blocked'] = (bool) $blocked;
-            $base = '/api/attachments/' . $file['id'];
-            $file['download_url'] = $available ? $base . '/download' : null;
-            $file['is_flash'] = FlashFile::isFlash($file['mime_type'], $file['original_name']);
-            $file['is_image'] = ImagePreview::isImage($file['mime_type']);
-            $file['is_audio'] = MediaFile::isAudio($file['mime_type'], $file['original_name']);
-            $file['is_video'] = !$file['is_audio'] && MediaFile::isVideo($file['mime_type']);
-            $file['view_url'] = $available && ($file['is_image'] || $file['is_video'] || $file['is_audio'] || $file['is_flash']) ? $base . '/view' : null;
-            $file['preview_url'] = $available && $file['is_image'] ? $base . '/preview' : null;
-            $post['attachments'][] = $file;
+        return $this->hydratePosts([$post])[0];
+    }
+
+    /** Input posts MUST already have passed the existing visibility predicates. No shared content cache. */
+    private function hydratePosts(array $posts): array
+    {
+        if (!$posts) return [];
+        $ids = array_values(array_unique(array_column($posts, 'id')));
+        $reactions = $this->reactionSummaries($ids);
+        $rows = $this->all('SELECT * FROM attachments WHERE post_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ') ORDER BY id', $ids);
+        foreach ($rows as &$row) $row = $this->indexedAttachment($row);
+        unset($row);
+        $banned = (new MediaBans($this->db))->matchesMany($rows);
+        $byPost = [];
+        foreach ($rows as $key => $stored) $byPost[$stored['post_id']][] = $stored + ['blocked_in_batch' => $banned[$key]];
+        foreach ($posts as &$post) {
+            $post['avatar_url'] = $this->avatarUrl($post['user_id'] ?? null, $post['author_avatar_name'] ?? null);
+            $post['flag'] = $this->flags->find($post['author_flag_file'] ?? null);
+            unset($post['moderated_by'], $post['author_avatar_name'], $post['author_flag_file']);
+            $post['reactions'] = $reactions[$post['id']];
+            $post['attachments'] = [];
+            foreach ($byPost[$post['id']] ?? [] as $stored) {
+                $blocked = $stored['blocked_in_batch'];
+                $available = $stored['moderation_state'] === 'visible' && !$blocked;
+                if (!$available && !$this->isStaff()) continue;
+                $file = array_intersect_key($stored, array_flip(['id','original_name','mime_type','byte_size','spoiler','moderation_state']));
+                $file['blocked'] = (bool) $blocked;
+                $base = '/api/attachments/' . $file['id'];
+                $file['download_url'] = $available ? $base . '/download' : null;
+                $file['is_flash'] = FlashFile::isFlash($file['mime_type'], $file['original_name']);
+                $file['is_image'] = ImagePreview::isImage($file['mime_type']);
+                $file['is_audio'] = MediaFile::isAudio($file['mime_type'], $file['original_name']);
+                $file['is_video'] = !$file['is_audio'] && MediaFile::isVideo($file['mime_type']);
+                $file['view_url'] = $available && ($file['is_image'] || $file['is_video'] || $file['is_audio'] || $file['is_flash']) ? $base . '/view' : null;
+                $file['preview_url'] = $available && $file['is_image'] ? $base . '/preview' : null;
+                $post['attachments'][] = $file;
+            }
         }
-        return $post;
+        unset($post);
+        return $posts;
     }
 
     private function validateFiles(): array
@@ -862,8 +925,9 @@ final class Api
             $this->invalid('Используйте поле files[].');
         }
         $input = $_FILES['files'];
-        if (count($input['name']) > 10) {
-            $this->invalid('Можно приложить не более 10 файлов.');
+        if (count($input['name']) > $this->config['max_files']) {
+            if ($this->config['max_files'] === 10) $this->invalid('Можно приложить не более 10 файлов.');
+            $this->invalid('Можно приложить не более ' . $this->config['max_files'] . ' файлов.');
         }
         $spoilers = $this->input['spoilers'] ?? [];
         if (!is_array($spoilers)) {
@@ -901,7 +965,7 @@ final class Api
             $size = filesize($tmp);
             $total += $size;
             if ($size < 1 || $size > $this->config['max_file_bytes'] || $total > $this->config['max_post_bytes']) {
-                throw new ApiError(413, 'file_too_large', 'Лимит: 5 МиБ на файл, 20 МиБ на сообщение.');
+                throw new ApiError(413, 'file_too_large', $this->config['max_file_bytes'] === 5242880 && $this->config['max_post_bytes'] === 20971520 ? 'Лимит: 5 МиБ на файл, 20 МиБ на сообщение.' : 'Лимит: ' . $this->config['max_file_bytes'] . ' байт на файл, ' . $this->config['max_post_bytes'] . ' байт на сообщение.');
             }
             if (!is_string($name) || !preg_match('//u', $name)) {
                 $this->invalid('Имя файла должно быть UTF-8.');
@@ -953,10 +1017,12 @@ final class Api
         $disposition = 'attachment';
         $name = $file['original_name'];
         if ($variant === 'preview') {
-            $path = (new ImagePreview($this->config['storage']))->ensure($path, $file['storage_name'], $file['mime_type']);
-            $mime = 'image/jpeg';
+            $format = $_GET['format'] ?? 'webp';
+            if (!is_string($format) || !in_array($format, ['webp', 'jpg'], true)) $this->invalid('Некорректный формат превью.');
+            $path = (new ImagePreview($this->config['storage']))->ensure($path, $file['storage_name'], $file['mime_type'], $format);
+            $mime = $format === 'webp' ? 'image/webp' : 'image/jpeg';
             $disposition = 'inline';
-            $name = 'preview.jpg';
+            $name = 'preview.' . $format;
         } elseif ($variant === 'view' && !FlashFile::isFlash($file['mime_type'], $file['original_name'])) {
             $mime = MediaFile::playbackMime($file['mime_type'], $file['original_name']);
             $disposition = 'inline';
@@ -1064,8 +1130,20 @@ final class Api
         return ['items' => array_slice($items, 0, $limit), 'page' => $page, 'limit' => $limit, 'has_more' => $hasMore];
     }
 
-    private function rateLimit(string $scope, int $limit, int $seconds): void
+    private function publicSettings(): array
     {
+        // Explicit allowlist: never send filesystem paths, keys or service credentials to clients.
+        return array_intersect_key($this->config, array_flip([
+            'forum_name', 'forum_footer', 'posting_guest_interval', 'posting_user_interval',
+            'post_body_max', 'title_max', 'description_max', 'max_files', 'max_file_bytes', 'avatar_max_bytes',
+            'max_post_bytes', 'dm_body_max', 'report_body_max',
+        ]));
+    }
+
+    private function rateLimit(string $scope): void
+    {
+        if (!isset($this->config['rate_limits'][$scope])) throw new RuntimeException('Missing rate limit: ' . $scope);
+        [$limit, $seconds] = $this->config['rate_limits'][$scope];
         // Do not trust client-supplied X-Forwarded-For. Configure the web server's trusted proxy instead.
         $key = trim(file_get_contents($this->config['storage'] . '/app.key'));
         $bucket = hash_hmac('sha256', $scope . ':' . ($_SERVER['REMOTE_ADDR'] ?? 'unknown'), $key);

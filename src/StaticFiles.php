@@ -11,7 +11,7 @@ final class StaticFiles
             return false;
         }
         $file = $path === '/' ? '/index.html' : $path;
-        $pages = ['/favicon.ico','/index.html', '/post.html', '/dashboard.html', '/profile.html', '/community.html', '/community.js', '/general.css', '/app.css', '/app.js', '/banners.js', '/live-thread.js', '/post-cache.js', '/post-translation.js', '/updates.js', '/markdown.js', '/presentation.js', '/section-state.js', '/flash-player.html', '/flash-player.js', '/flash-player.css', '/ujutnenko.js', '/moderation.js', '/move-dialog.js', '/i18n.js', '/en.js', '/pow-worker.js', '/sha256.js'];
+        $pages = ['/favicon.ico','/index.html', '/post.html', '/dashboard.html', '/profile.html', '/community.html', '/community.js', '/forum-settings.js', '/recent-posts.js', '/old.css', '/general.css', '/app.css', '/app.js', '/banners.js', '/live-thread.js', '/post-cache.js', '/post-translation.js', '/updates.js', '/markdown.js', '/presentation.js', '/section-state.js', '/flash-player.html', '/flash-player.js', '/flash-player.css', '/ujutnenko.js', '/moderation.js', '/move-dialog.js', '/i18n.js', '/en.js', '/pow-worker.js', '/sha256.js'];
         $banner = null;
         if (str_starts_with($file, '/static/banners/')) {
             $catalog = (new BannerRotation(''))->all();
@@ -65,6 +65,15 @@ final class StaticFiles
                     $source = str_ireplace('</script', '<\\/script', file_get_contents($root . '/' . $script));
                     $html = str_replace('<!-- ' . $script . ' -->', '<script nonce="' . $nonce . '">' . $source . '</script>', $html);
                 }
+                echo $html;
+            } elseif (in_array($file, ['/index.html', '/post.html', '/dashboard.html', '/profile.html', '/community.html'], true)) {
+                $settings = require dirname(__DIR__) . '/config/forum.php';
+                $html = file_get_contents($resolved);
+                $title = htmlspecialchars($settings['forum_name'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+                $footer = htmlspecialchars($settings['forum_footer'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+                // Config is text, never executable markup; remove translation keys from branded elements.
+                $html = preg_replace_callback('~<title[^>]*>.*?</title>~s', static fn () => '<title>' . $title . '</title>', $html, 1);
+                $html = preg_replace_callback('~<td data-forum-footer>.*?</td>~s', static fn () => '<td data-forum-footer>' . $footer . '</td>', $html);
                 echo $html;
             } else {
                 readfile($resolved);

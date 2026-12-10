@@ -7,6 +7,10 @@ namespace ForBirds;
 final class Language
 {
     private const EN = [
+        'Некорректный состав ленты.' => 'Invalid feed expansion.',
+        'Для анимированных превью включите PHP Imagick с поддержкой WebP.' => 'Enable PHP Imagick with WebP support for animated previews.',
+        'Анимация превышает лимит кадров или памяти.' => 'The animation exceeds the frame or memory limit.',
+        'Некорректный формат превью.' => 'Invalid preview format.',
         'Некорректный ключ отправки.' => 'Invalid message request key.',
         'Этот ключ отправки уже использован.' => 'This message request key has already been used.',
         'Некорректные параметры поиска пользователей.' => 'Invalid people search parameters.',
@@ -139,6 +143,9 @@ final class Language
         }
         // Anchored patterns cover the API's parameterized system errors only.
         $patterns = [
+            '/^Аватарка: не более (\d+) байт\.$/u' => 'Avatar: at most $1 bytes.',
+            '/^Можно приложить не более (\d+) файлов\.$/u' => 'You can attach at most $1 files.',
+            '/^Лимит: (\d+) байт на файл, (\d+) байт на сообщение\.$/u' => 'Limit: $1 bytes per file, $2 bytes per post.',
             '/^До следующей публикации: (\d+) сек\.$/u' => 'You can post again in $1 seconds.',
             '/^Ошибка загрузки файла, код (\d+)\.$/u' => 'File upload failed, code $1.',
             '/^([a-z_]+) должен быть равен 1\.$/u' => '$1 must equal 1.',

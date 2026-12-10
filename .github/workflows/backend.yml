@@ -14,7 +14,7 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: pdo_sqlite, fileinfo, mbstring, gd, zlib
+          extensions: pdo_sqlite, fileinfo, mbstring, gd, imagick, zlib
           coverage: none
       - uses: actions/setup-node@v4
         with:
@@ -31,7 +31,9 @@ jobs:
           git diff --exit-code -- public/markdown.js
           npx playwright-core install --with-deps chromium
       - name: Syntax check
-        run: find src public bin -name '*.php' -print0 | xargs -0 -n1 php -l
+        run: find src public bin config -name '*.php' -print0 | xargs -0 -n1 php -l
+      - name: Require animated WebP codec
+        run: php -r 'require "src/bootstrap.php"; if (!\ForBirds\ImageAnimation::available()) { fwrite(STDERR, "Imagick needs animated WebP mux/demux support\n"); exit(1); }'
       - name: HTTP integration tests
         env:
           FORBIRDS_BROWSER: ${{ matrix.php == '8.5' && '1' || '0' }}

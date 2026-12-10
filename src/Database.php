@@ -28,6 +28,18 @@ final class Database
         return $db;
     }
 
+    /** Read-only URI: diagnostics and verification must never create or mutate a database. */
+    public static function readOnly(string $path): PDO
+    {
+        $path = realpath($path);
+        if ($path === false || !is_file($path) || !is_readable($path)) throw new \RuntimeException('Database does not exist or is unreadable.');
+        $uri = str_replace(['%2F', '%3A'], ['/', ':'], rawurlencode(str_replace('\\', '/', $path)));
+        $db = new PDO('sqlite:file:' . $uri . '?mode=ro', null, null, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+        $db->exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000;');
+        return $db;
+    }
+
     public static function migrate(PDO $db): void
     {
         $db->exec('CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY)');

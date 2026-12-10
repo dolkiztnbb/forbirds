@@ -1,6 +1,7 @@
 import { t, locale } from '/i18n.js';
 
-export function communityUI({ api, post, viewer, restricted, presentation }) {
+export function communityUI({ api, post, viewer, restricted, presentation, settings = () => ({}) }) {
+  const staff = () => !presentation() && !viewer()?.is_banned && ['admin', 'moderator'].includes(viewer()?.role);
   const el = (tag, text, cls) => { const n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; };
   const a = (text, url) => { const n = el('a', text); n.href = url; return n; };
   const date = value => new Date(typeof value === 'number' ? value * 1000 : value).toLocaleString(locale());
@@ -36,9 +37,9 @@ export function communityUI({ api, post, viewer, restricted, presentation }) {
       if (!viewer() || presentation()) return;
       const { d, close } = dialog(t('Отправить жалобу'));
       const form = el('form', null, 'community-form');
-      const category = select(categoryNames(), 'spam'), description = textArea(4000);
+      const category = select(categoryNames(), 'spam'), description = textArea(settings().report_body_max);
       description.required = true; description.minLength = 10;
-      form.append(field(t('Причина жалобы'), category), field(t('Опишите нарушение (10–4000 байт)'), description));
+      form.append(field(t('Причина жалобы'), category), field(t('Опишите нарушение (10–{max} байт)', { max: settings().report_body_max }), description));
       const consent = input('', 'checkbox');
       if (type === 'message') form.append(field(t('Передать модераторам только это личное сообщение. Остальная переписка останется закрытой.'), consent));
       consent.required = type === 'message';
@@ -64,12 +65,16 @@ export function communityUI({ api, post, viewer, restricted, presentation }) {
     n.append(reportButton('user', user.id)); return n;
   }
   function navigation() {
-    const nav = document.querySelector('.site-nav'); if (!nav || document.querySelector('#people-link')) return;
-    nav.append(a(t('Пользователи'), '/community.html?view=people')); nav.lastChild.id = 'people-link';
+    const nav = document.querySelector('.site-nav'); if (!nav) return;
+    // Rebuild viewer-specific links when an SSE reset changes permissions.
+    nav.querySelectorAll('#inbox-link, #my-reports-link, #reports-link').forEach(link => link.remove());
+    if (!document.querySelector('#people-link')) {
+      nav.append(a(t('Пользователи'), '/community.html?view=people')); nav.lastChild.id = 'people-link';
+    }
     if (!viewer() || presentation()) return;
     const inbox = a(t('Личные сообщения'), '/community.html?view=messages'); inbox.id = 'inbox-link'; nav.append(inbox);
-    nav.append(a(t('Мои жалобы'), '/community.html?view=my-reports'));
-    if (['admin', 'moderator'].includes(viewer().role)) { const reports = a(t('Жалобы'), '/community.html?view=reports'); reports.id = 'reports-link'; nav.append(reports); }
+    const mine = a(t('Мои жалобы'), '/community.html?view=my-reports'); mine.id = 'my-reports-link'; nav.append(mine);
+    if (staff()) { const reports = a(t('Жалобы'), '/community.html?view=reports'); reports.id = 'reports-link'; nav.append(reports); }
     api('/community/state').then(updateBadge).catch(() => {});
   }
   function updateBadge(state) {
@@ -83,7 +88,7 @@ export function communityUI({ api, post, viewer, restricted, presentation }) {
     const sort = select({ newest: t('Недавно зарегистрировались'), posts: t('Больше всего постов'), name: t('По имени') }, params.get('sort') || 'newest'); sort.name = 'sort';
     const submit = el('button', t('Найти пользователей')); submit.type = 'submit';
     form.append(hidden, field(t('Поиск по людям'), search), field(t('Сортировка'), sort), submit);
-    root.append(el('p', t('Все пользователи форума. В статистике учитываются только публичные опубликованные посты.'), 'community-intro'), form);
+    // root.append(el('p', t('Все пользователи форума. В статистике учитываются только публичные опубликованные посты.'), 'community-intro'), form);
     const q = new URLSearchParams({ q: search.value, sort: sort.value, page: params.get('page') || '1', limit: '20' });
     const data = await api('/users?' + q), grid = el('div', null, 'people-grid');
     for (const user of data.items) {
@@ -98,12 +103,12 @@ export function communityUI({ api, post, viewer, restricted, presentation }) {
   }
   async function messages(root, params, live) {
     const state = await api('/community/state'); updateBadge(state);
-    root.append(el('p', t('Переписка доставляется без премодерации. Доступ есть только у участников; по жалобе персонал увидит лишь приложенное сообщение. Сквозного шифрования нет.'), 'community-intro'));
+    // root.append(el('p', t(''), 'community-intro'));
     const toolbar = el('div', null, 'community-actions');
     toolbar.append(a(t('Входящие'), '/community.html?view=messages'), a(t('Архив'), '/community.html?view=messages&archived=1'), a(t('Новый диалог'), '/community.html?view=people'));
-    const settings = btn(state.dm_enabled ? t('Отключить входящие сообщения') : t('Включить входящие сообщения'), async b => {
+    const messageSettings = btn(state.dm_enabled ? t('Отключить входящие сообщения') : t('Включить входящие сообщения'), async b => {
       b.disabled = true; try { const next = await post('/me/messages/settings', { enabled: !state.dm_enabled }); state.dm_enabled = next.enabled; b.textContent = state.dm_enabled ? t('Отключить входящие сообщения') : t('Включить входящие сообщения'); } finally { b.disabled = restricted(); }
-    }); settings.disabled = restricted(); toolbar.append(settings); root.append(toolbar);
+    }); messageSettings.disabled = restricted(); toolbar.append(messageSettings); root.append(toolbar);
     const layout = el('div', null, 'inbox-layout'), sidebar = el('aside', null, 'inbox-list'), pane = el('section', null, 'conversation-pane');
     sidebar.setAttribute('aria-label', t('Диалоги')); pane.setAttribute('aria-label', t('Переписка')); layout.append(sidebar, pane); root.append(layout);
     let active = Number(params.get('conversation') || 0), data = null, busy = false, before = null;
@@ -156,8 +161,8 @@ export function communityUI({ api, post, viewer, restricted, presentation }) {
     }
     function compose(recipient) {
       let attempt = null;
-      composer = el('form', null, 'message-composer community-form'); body = textArea(8000, 4); body.required = true;
-      body.placeholder = t('Сообщение (до 8000 байт). Ctrl+Enter — отправить.');
+      composer = el('form', null, 'message-composer community-form'); body = textArea(settings().dm_body_max, 4); body.required = true;
+      body.placeholder = t('Сообщение (до {max} байт). Ctrl+Enter — отправить.', { max: settings().dm_body_max });
       result = el('p'); result.setAttribute('role', 'status'); send = el('button', t('Отправить сообщение')); send.type = 'submit'; send.disabled = restricted() || (data && !data.can_send);
       composer.append(field(t('Текст сообщения'), body), result, send); pane.append(composer);
       window.addEventListener('beforeunload', e => { if (body.value.trim()) { e.preventDefault(); e.returnValue = ''; } });
@@ -218,7 +223,7 @@ export function communityUI({ api, post, viewer, restricted, presentation }) {
       detail.append(el('h3', t('История рассмотрения')), timeline);
       if (staff) {
         const edit = el('form', null, 'community-form'), status = select(statusNames(), data.status), assign = select({ keep: t('Не менять'), me: t('Назначить меня'), unassigned: t('Снять назначение') }, 'keep');
-        const note = textArea(4000), internal = textArea(4000); note.value = data.public_note;
+        const note = textArea(settings().report_body_max), internal = textArea(settings().report_body_max); note.value = data.public_note;
         const save = el('button', t('Сохранить решение')); save.type = 'submit'; save.disabled = restricted();
         const result = el('p'); result.setAttribute('role', 'status');
         edit.append(field(t('Статус жалобы'), status), field(t('Ответственный'), assign), field(t('Ответ заявителю'), note), field(t('Внутренняя заметка (только персоналу)'), internal), result, save);
@@ -237,12 +242,13 @@ export function communityUI({ api, post, viewer, restricted, presentation }) {
     const root = document.querySelector('#community-content'), params = new URLSearchParams(location.search), view = params.get('view') || 'people';
     root.replaceChildren(); const nav = el('nav', null, 'community-tabs'); nav.setAttribute('aria-label', t('Сообщество'));
     const links = [['people', t('Пользователи')], ['messages', t('Личные сообщения')], ['my-reports', t('Мои жалобы')]];
-    if (['admin','moderator'].includes(viewer()?.role)) links.push(['reports', t('Жалобы')]);
+    if (staff()) links.push(['reports', t('Жалобы')]);
     for (const [key, label] of links) { const link = a(label, '/community.html?view=' + key); if (view === key) link.setAttribute('aria-current', 'page'); nav.append(link); }
     root.append(nav); document.querySelector('#page-title').textContent = links.find(([key]) => key === view)?.[1] || t('Сообщество');
     if (view === 'people') return directory(root, params);
     if (presentation()) { empty(root, t('Страница скрыта в режиме показа.')); return; }
     if (!viewer()) { root.append(el('p', t('Войдите в аккаунт, чтобы открыть личный раздел.'))); return; }
+    if (view === 'reports' && !staff()) { empty(root, t('Для этой страницы нужны права модератора.')); return; }
     const live = { refresh: null };
     if (view === 'messages') await messages(root, params, live);
     else if (view === 'reports' || view === 'my-reports') await reports(root, params, view === 'reports');

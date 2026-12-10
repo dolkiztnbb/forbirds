@@ -26,11 +26,7 @@ final class MediaBans
         if ($limit > 0 && $info[0] * $info[1] * 10 + 16 * 1024 * 1024 > $limit - memory_get_usage(true)) {
             throw new ApiError(413, 'image_memory_limit', 'Для обработки изображения недостаточно памяти. Уменьшите его размеры.');
         }
-        $decoder = ['image/jpeg' => 'imagecreatefromjpeg', 'image/png' => 'imagecreatefrompng',
-            'image/gif' => 'imagecreatefromgif', 'image/webp' => 'imagecreatefromwebp'][$mime];
-        if (!function_exists($decoder)) throw new ApiError(503, 'image_processing_unavailable', 'Для превью включите PHP GD с поддержкой JPEG, PNG, GIF и WebP.');
-        $image = @$decoder($path);
-        if (!$image) throw new ApiError(422, 'invalid_image', 'Не удалось декодировать изображение.');
+        $image = ImagePreview::decode($path, $mime);
         $gray = static function (int $color): float {
             return (($color >> 16) & 255) * .299 + (($color >> 8) & 255) * .587 + ($color & 255) * .114;
         };
@@ -77,6 +73,34 @@ final class MediaBans
             if (self::distance($hashes['dhash'], $ban['dhash']) <= 8 && self::distance($hashes['ahash'], $ban['ahash']) <= 12) return true;
         }
         return false;
+    }
+
+    /** Batch reads only; never cached across requests or moderation writes. Result keys match input. */
+    public function matchesMany(array $files): array
+    {
+        $result = array_fill_keys(array_keys($files), false);
+        $hashes = array_values(array_unique(array_filter(array_column($files, 'sha256'))));
+        $exact = [];
+        foreach (array_chunk($hashes, 400) as $chunk) {
+            $stmt = $this->db->prepare('SELECT sha256 FROM media_bans WHERE sha256 IN (' . implode(',', array_fill(0, count($chunk), '?')) . ')');
+            $stmt->execute($chunk);
+            foreach ($stmt as $row) $exact[$row['sha256']] = true;
+        }
+        $approximate = [];
+        foreach ($files as $key => $file) {
+            if (isset($exact[$file['sha256'] ?? ''])) $result[$key] = true;
+            elseif (!empty($file['dhash']) && !empty($file['ahash'])) $approximate[$key] = $file;
+        }
+        // Stream the denylist once, rather than read it afresh for every attachment.
+        if ($approximate) foreach ($this->db->query('SELECT dhash,ahash FROM media_bans WHERE dhash IS NOT NULL AND ahash IS NOT NULL') as $ban) {
+            foreach ($approximate as $key => $file) {
+                if (self::distance($file['dhash'], $ban['dhash']) <= 8 && self::distance($file['ahash'], $ban['ahash']) <= 12) {
+                    $result[$key] = true; unset($approximate[$key]);
+                }
+            }
+            if (!$approximate) break;
+        }
+        return $result;
     }
 
     public function check(array $hashes): void

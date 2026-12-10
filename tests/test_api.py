@@ -141,6 +141,7 @@ class ApiTests(unittest.TestCase):
                                     input=stdin, text=True, capture_output=True, timeout=30)
             if result.returncode:
                 raise RuntimeError(result.stdout + result.stderr)
+        cls.has_imagick = subprocess.run(cls.php + ['-r', r"require 'src/bootstrap.php'; echo \ForBirds\ImageAnimation::available() ? '1' : '0';"], cwd=ROOT, env=cls.env, capture_output=True, text=True).stdout.strip() == '1'
         cls.fixtures = cls.storage / 'fixtures'
         cls.fixtures.mkdir()
         fixture_code = r'''$dir = getenv('FORBIRDS_STORAGE') . '/fixtures/';
@@ -172,6 +173,8 @@ class ApiTests(unittest.TestCase):
         delay = b'\x21\xf9\x04\x00\x0a\x00\x00\x00'
         animation = b'GIF89a' + gif[6:table_end] + b'\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00' + delay + frame + delay + frame + b'\x3b'
         (cls.fixtures / 'animated.gif').write_bytes(animation)
+        for filename in ['animated.webp', 'moving.gif']:
+            (cls.fixtures / filename).write_bytes((ROOT / 'tests/fixtures' / filename).read_bytes())
         for filename in [p.name for p in (ROOT / 'tests/fixtures').glob('sample.*')]:
             (cls.fixtures / filename).write_bytes((ROOT / 'tests' / 'fixtures' / filename).read_bytes())
         with socket.socket() as sock:
@@ -337,6 +340,12 @@ class ApiTests(unittest.TestCase):
             env={**os.environ, 'FORBIRDS_TEST_URL': self.base, 'FORBIRDS_TEST_PASSWORD': PASSWORD,
                  'FORBIRDS_UI_FIXTURE': json.dumps({'a': a, 'b': b, 'reply': reply, 'section': section, 'target': target})},
             text=True, capture_output=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(os.environ.get('FORBIRDS_BROWSER') == '1', 'optional browser test; see README')
+    def test_browser_original_flow_layout(self):
+        result = subprocess.run(['node', 'tests/test_layout_browser.cjs'], cwd=ROOT,
+            env=os.environ.copy(), text=True, capture_output=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_post_cache_etags_revalidate_visibility_and_viewers(self):
@@ -546,6 +555,51 @@ class ApiTests(unittest.TestCase):
                                 cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('network unit OK', result.stdout)
+
+    def test_expanded_feed_matches_single_posts_reactions_and_redaction(self):
+        first, _ = self.reaction_images()
+        root = self.ok(self.admin.upload('/api/threads', {
+            'section_id': self.section, 'title': 'Expanded feed', 'body': 'Batch root',
+        }, [('public.txt', b'public attachment')]), 201)
+        self.topic(title='Second batch root')
+        self.ok(self.normal.post(f'/api/posts/{root["post_id"]}/reactions', {'reaction': first}))
+        for client in [self.guest, self.normal, self.admin]:
+            ordinary = self.ok(client.get('/api/threads'))
+            expanded = self.ok(client.get('/api/threads?include=posts'))
+            stripped = {**expanded, 'items': [{k: v for k, v in item.items() if k != 'post'} for item in expanded['items']]}
+            self.assertEqual(ordinary, stripped, 'default response contract must be unchanged')
+            for item in expanded['items']:
+                self.assertEqual(item['post'], self.ok(client.get(f'/api/posts/{item["post_id"]}')))
+                for secret in ['author_ip', 'browser_id', 'fingerprint', 'moderated_by']:
+                    self.assertNotIn(secret, item['post'])
+                for attachment in item['post']['attachments']:
+                    self.assertNotIn('storage_name', attachment)
+                    self.assertNotIn('sha256', attachment)
+        self.ok(self.guest.get('/api/threads?include=anything'), 422)
+        self.ok(self.guest.get('/api/threads?include[]=posts'), 422)
+        self.assertEqual(len(self.ok(self.guest.get('/api/threads?include=posts&limit=1'))['items']), 1)
+
+    def test_expanded_feed_respects_moderation_bans_and_public_view(self):
+        public = self.topic(title='Public batch topic')
+        pending = self.topic(self.normal, title='Private batch topic')
+        restricted = self.topic(title='Hidden batch topic')
+        with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+            db.execute('UPDATE posts SET is_hidden=1 WHERE id=?', [restricted['post_id']])
+        db.close()
+        path = '/api/threads?include=posts'
+        self.assertEqual([p['post_id'] for p in self.ok(self.guest.get(path))['items']], [public['post_id']])
+        self.assertEqual(len(self.ok(self.admin.get(path))['items']), 3)
+        downgraded = self.ok(self.admin.request('GET', path, headers={'X-ForBirds-Public-View': '1'}))
+        self.assertEqual(downgraded, self.ok(self.guest.get(path)))
+        self.moderate(pending['post_id'])
+        self.assertEqual(len(self.ok(self.guest.get(path))['items']), 2)
+        image_root, image = self.image_post(client=self.admin)
+        self.ok(self.mod.post(f'/api/attachments/{image["id"]}/moderate', {'action': 'hashban', 'reason': 'Batch test ban'}))
+        for client in [self.guest, self.admin]:
+            item = next(i for i in self.ok(client.get(path))['items'] if i['post_id'] == image_root['post_id'])
+            self.assertEqual(item['post'], self.ok(client.get(f'/api/posts/{image_root["post_id"]}')))
+        guest_image = next(i for i in self.ok(self.guest.get(path))['items'] if i['post_id'] == image_root['post_id'])
+        self.assertEqual(guest_image['post']['attachments'], [])
 
     def test_reactions_catalog_rejects_unsafe_files(self):
         directory = self.storage / 'reactions-catalog'
@@ -861,7 +915,7 @@ class ApiTests(unittest.TestCase):
         uid = self.ids['normal']
         result = self.topic(self.normal)
         old_path = None
-        for filename in ['wide.png', 'wide.jpg', 'animated.gif', 'wide.webp']:
+        for filename in ['wide.png', 'wide.jpg', 'animated.gif', 'wide.webp'] + (['animated.webp'] if self.has_imagick else []):
             updated = self.ok(self.normal.upload('/api/me/profile', {'description': 'Аватар'}, [
                 (filename, (self.fixtures / filename).read_bytes())], file_field='avatar'))
             url = updated['avatar_url']
@@ -870,7 +924,7 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(response[2]['Content-Type'], 'image/jpeg')
             self.assertEqual(response[2]['X-Content-Type-Options'], 'nosniff')
             self.assertIn('no-store', response[2]['Cache-Control'])
-            self.assertEqual(self.jpeg_dimensions(jpeg), (256, 64))
+            self.assertEqual(self.jpeg_dimensions(jpeg), (64, 32) if filename == 'animated.webp' else (256, 64))
             self.assertNotEqual(jpeg, (self.fixtures / filename).read_bytes())
             self.assertEqual(self.ok(self.normal.get(f'/api/posts/{result["post_id"]}'))['avatar_url'], url)
             self.assertEqual(self.ok(self.normal.get(f'/api/threads/{result["thread_id"]}'))['post']['avatar_url'], url)
@@ -1018,6 +1072,74 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(self.ok(client.get('/api/threads?limit=1'))['items'][0]['status'], 'pending')
         items = self.ok(self.guest.get('/api/threads'))['items']
         self.assertEqual([p['id'] for p in items], [newer['thread_id'], old['thread_id']])
+
+    def test_public_forum_settings_allowlist_and_private_config_file(self):
+        settings = self.ok(self.guest.get('/api/session'))['settings']
+        self.assertEqual(settings['forum_name'], 'ForBirds')
+        self.assertEqual(settings['posting_guest_interval'], 45)
+        self.assertEqual(settings['posting_user_interval'], 30)
+        self.assertEqual(settings['max_files'], 10)
+        for key in ['storage', 'database', 'translate_key', 'translate_url', 'rate_limits', 'updates_enabled']:
+            self.assertNotIn(key, settings)
+        for path in ['/config/forum.php', '/config/forum.php.bak', '/forum.php']:
+            self.ok(self.guest.get(path), 404)
+        page = self.guest.get('/')[1]
+        self.assertIn(b'<title>ForBirds</title>', page)
+        self.assertIn(b'data-forum-footer', page)
+
+    def test_login_cookie_survives_browser_restart_for_seven_days_and_logout_revokes_it(self):
+        jar_path = self.storage / 'persistent-login-test.cookies'
+        jar = http.cookiejar.MozillaCookieJar(str(jar_path))
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+        with opener.open(self.base + '/api/session') as response:
+            csrf = json.load(response)['data']['csrf_token']
+        request = urllib.request.Request(self.base + '/api/auth/login',
+            data=json.dumps({'username': 'normal', 'password': PASSWORD}).encode(),
+            headers={'Content-Type': 'application/json', 'X-CSRF-Token': csrf})
+        with opener.open(request) as response:
+            login = json.load(response)['data']
+            cookie_headers = response.headers.get_all('Set-Cookie') or []
+        cookie = next(c for c in jar if c.name == 'forbirds_session')
+        self.assertFalse(cookie.discard, 'login must not be a browser-session-only cookie')
+        self.assertAlmostEqual(cookie.expires - time.time(), 604800, delta=10)
+        self.assertTrue(any('forbirds_session=' in value and 'HttpOnly' in value and 'SameSite=Lax' in value
+                            for value in cookie_headers))
+        old_id = cookie.value
+        jar.save()
+        restored = http.cookiejar.MozillaCookieJar(str(jar_path))
+        restored.load()  # Default loading omits discarded/session-only cookies.
+        restarted = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(restored))
+        with restarted.open(self.base + '/api/session') as response:
+            session = json.load(response)['data']
+        self.assertEqual(session['user']['id'], self.ids['normal'])
+        self.assertEqual(session['csrf_token'], login['csrf_token'])
+        request = urllib.request.Request(self.base + '/api/auth/logout', data=b'{}',
+            headers={'Content-Type': 'application/json', 'X-CSRF-Token': session['csrf_token']})
+        with restarted.open(request) as response:
+            self.assertEqual(response.status, 200)
+        # Replaying the old persistent cookie must not restore an explicitly logged-out session.
+        request = urllib.request.Request(self.base + '/api/session', headers={'Cookie': 'forbirds_session=' + old_id})
+        with urllib.request.urlopen(request) as response:
+            self.assertIsNone(json.load(response)['data']['user'])
+        jar_path.unlink()
+
+    def test_server_rejects_expired_login_even_when_client_keeps_cookie(self):
+        client = Client(self.base)
+        self.ok(client.post('/api/auth/login', {'username': 'normal', 'password': PASSWORD}))
+        jar = next(handler.cookiejar for handler in client.opener.handlers
+                   if isinstance(handler, urllib.request.HTTPCookieProcessor))
+        cookie = next(c for c in jar if c.name == 'forbirds_session')
+        result = subprocess.run(self.php + ['-r', r'''session_save_path(getenv('TEST_SESSION_PATH'));
+            session_id(getenv('TEST_SESSION_ID')); session_start();
+            $_SESSION['auth_expires_at'] = time() - 1; session_write_close();'''],
+            cwd=ROOT, env={**self.env, 'TEST_SESSION_PATH': str(self.storage / 'sessions'),
+                           'TEST_SESSION_ID': cookie.value}, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        old_csrf = client.csrf
+        self.assertIsNone(self.ok(client.get('/api/session'))['user'])
+        self.assertNotEqual(client.csrf, old_csrf)
+        self.ok(client.get('/api/me/posts'), 401)
+        self.ok(client.get('/api/community/state'), 401)
 
     def test_staff_feed_permissions_are_revoked_for_existing_sessions(self):
         self.topic(self.normal)
@@ -1253,6 +1375,199 @@ class ApiTests(unittest.TestCase):
             self.ok(self.mod.request('GET', hidden, headers={'Range': 'bytes=0-9'}), 206)
         self.ok(self.guest.request('HEAD', '/api/threads'), 405)
 
+    def old_page(self, path='/old.html', client=None, expected=200):
+        response = (client or self.guest).get(path)
+        raw = self.ok(response, expected)
+        self.assertIn('text/html', response[2]['Content-Type'])
+        self.assertIn("script-src 'none'", response[2]['Content-Security-Policy'])
+        html = raw.decode('utf-8')
+        self.assertIn('HTML 4.01 Transitional', html)
+        self.assertNotRegex(html, r'<(?:script|iframe|object|video|audio|header|nav|section)\b')
+        self.assertNotIn('/app.js', html)
+        self.assertNotIn('/app.css', html)
+        self.assertNotIn('http-equiv="refresh"', html)
+        return html
+
+    def test_old_reader_pages_search_language_and_safe_text(self):
+        root = self.topic(title='Legacy <title>', body='<script>alert(1)</script>\n>green\n<orange\n^blue')
+        html = self.old_page()
+        self.assertIn('Недавние посты', html)
+        self.assertIn('Legacy &lt;title&gt;', html)
+        self.assertIn('width="200"', html)
+        self.assertIn('/old.html?', html)
+        self.assertNotIn('/post.html?', html)
+        self.assertNotIn('/profile.html?', html)
+        html = self.old_page('/old.html?view=all&lang=en')
+        self.assertIn('Recent posts', html)
+        self.assertIn('Read only.', html)
+        self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', html)
+        for color in ['green', 'orange', 'blue']:
+            self.assertIn('class="quote-' + color + '"', html)
+        self.assertIn('lang=en&amp;view=thread', html)
+        self.assertIn('lang=ru&amp;view=all', html)
+        self.assertIn('method="get"', html)
+        self.assertNotIn('method="post"', html)
+        html = self.old_page('/old.html?view=all&q=Legacy&lang=en')
+        self.assertIn('Search: Legacy', html)
+        self.assertIn('Legacy &lt;title&gt;', html)
+        self.old_page('/old.html?view=thread&id=' + str(root['thread_id']))
+        self.assertIn('admin', self.old_page('/old.html?view=people'))
+        html = self.old_page('/old.html?view=profile&id=' + str(self.ok(self.admin.get('/api/session'))['user']['id']))
+        self.assertIn('Сообщения пользователя', html)
+        self.assertIn('Legacy &lt;title&gt;', html)
+        html = self.old_page('/old.html?view=all&q=%22%3E%3Cscript%3Ex%3C%2Fscript%3E')
+        self.assertNotIn('<script>', html)
+        self.assertIn('&quot;&gt;&lt;script&gt;', html)
+
+    def test_old_reader_post_location_pagination_and_section_scope(self):
+        root = self.topic()
+        other_section = self.ok(self.admin.post('/api/sections', {'slug': 'old-other', 'title': 'Legacy other'}), 201)['id']
+        other = self.topic(section_id=other_section, title='OTHER-LEGACY-TITLE')
+        with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+            for index in range(24):
+                cursor = db.execute("INSERT INTO posts(thread_id,body,status) VALUES (?,?,'approved')", [root['thread_id'], f'LEGACY-REPLY-{index:02}'])
+            target = cursor.lastrowid
+        db.close()
+        html = self.old_page('/old.html?view=post&id=' + str(target) + '&lang=en')
+        self.assertIn('id="post-' + str(target) + '"', html)
+        self.assertIn('Page 2', html)
+        self.assertNotIn('LEGACY-REPLY-00', html)
+        self.assertIn('lang=en&amp;view=thread&amp;page=1', html)
+        html = self.old_page('/old.html?section_id=' + str(other_section))
+        recent = html.split('Недавние посты</div>', 1)[1].split('</table>', 1)[0]
+        self.assertIn('OTHER-LEGACY-TITLE', recent)
+        self.assertNotIn('recent-section', recent)
+        self.assertNotIn('LEGACY-REPLY-', recent)
+        self.assertIn('id=' + str(other['post_id']) + '#post-', recent)
+
+    def test_old_reader_is_public_for_staff_and_rejects_writes(self):
+        root = self.topic(title='LEGACY-PRIVATE-ROOT')
+        reply = self.ok(self.mod.post(f'/api/threads/{root["thread_id"]}/replies', {'body': 'LEGACY-PRIVATE-REPLY'}), 201)
+        self.topic(self.normal, title='LEGACY-PENDING-SECRET')
+        for client in [self.guest, self.admin, self.mod, self.normal]:
+            self.assertNotIn('LEGACY-PENDING-SECRET', self.old_page('/old.html?view=all', client))
+        for column, value in [('status', 'pending'), ('status', 'rejected'), ('status', 'deleted'), ('is_hidden', 1), ('is_blocked', 1)]:
+            with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+                db.execute("UPDATE posts SET status='approved',is_hidden=0,is_blocked=0 WHERE id=?", [root['post_id']])
+                db.execute(f'UPDATE posts SET {column}=? WHERE id=?', [value, root['post_id']])
+            db.close()
+            for client in [self.guest, self.admin]:
+                html = self.old_page('/old.html?view=all', client)
+                self.assertNotIn('LEGACY-PRIVATE', html)
+                self.old_page('/old.html?view=thread&id=' + str(root['thread_id']), client, 404)
+                self.old_page('/old.html?view=post&id=' + str(reply['post_id']), client, 404)
+        self.assertEqual(self.ok(self.admin.get('/api/session'))['user']['role'], 'admin', 'legacy reader must not log out the modern session')
+        response = self.admin.post('/old.html?view=all', {'body': 'MUST-NOT-PUBLISH'})
+        self.assertEqual(response[0], 405)
+        self.assertEqual(response[2]['Allow'], 'GET, HEAD')
+        self.assertIn('text/html', response[2]['Content-Type'])
+        self.assertEqual(self.admin.request('HEAD', '/old.html')[1], b'')
+
+    @unittest.skipUnless(os.environ.get('FORBIRDS_BROWSER') == '1', 'optional browser test; see README')
+    def test_browser_old_reader_without_javascript(self):
+        root = self.topic(title='Legacy browser topic', body='Legacy browser body')
+        with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+            for index in range(24):
+                cursor = db.execute("INSERT INTO posts(thread_id,body,status) VALUES (?,?,'approved')", [root['thread_id'], f'Old browser reply {index}'])
+            target = cursor.lastrowid
+        db.close()
+        result = subprocess.run(['node', 'tests/test_old_site_browser.cjs'], cwd=ROOT,
+            env={**os.environ, 'FORBIRDS_TEST_URL': self.base,
+                 'FORBIRDS_UI_FIXTURE': json.dumps({'section': self.section, 'target': target})},
+            text=True, capture_output=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_old_reader_assets_and_invalid_parameters(self):
+        for query in ['view=admin', 'view=../../api/session', 'view=thread', 'id[]=1', 'section_id=0', 'page=-1', 'page=9999999999', 'lang[]=en', 'lang=xx', 'q[]=test', 'q=x', 'view=thread&id=1%20OR%201=1']:
+            self.old_page('/old.html?' + query, expected=422)
+        self.old_page('/old.html?view=thread&id=99999999', expected=404)
+        self.old_page('/old.html?section_id=99999999', expected=404)
+        css = self.ok(self.guest.get('/old.css')).decode()
+        self.assertNotRegex(css, r'linear-gradient|display:\s*(?:flex|grid)|@import|expression\(|url\([\'"]?https?://')
+        self.assertIn('/static/old/sub.gif', css)
+        for name, height in [('title', 25), ('sub', 30), ('sidebar', 1024), ('post', 256), ('file', 110)]:
+            response = self.guest.get('/static/old/' + name + '.gif')
+            data = self.ok(response)
+            self.assertTrue(response[2]['Content-Type'].startswith('image/gif'))
+            self.assertEqual(data[:6], b'GIF89a')
+            self.assertEqual(struct.unpack('<HH', data[6:10]), (1, height))
+        self.assertIn(b'<script type="module" src="/app.js">', self.ok(self.guest.get('/index.html')))
+
+    def test_old_reader_attachment_previews_spoilers_and_restrictions(self):
+        root, image = self.image_post(client=self.admin)
+        html = self.old_page('/old.html?view=thread&id=' + str(root['thread_id']))
+        self.assertIn(image['preview_url'], html)
+        self.assertIn(image['download_url'], html)
+        with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+            db.execute('UPDATE attachments SET spoiler=1 WHERE id=?', [image['id']])
+        db.close()
+        html = self.old_page('/old.html?view=thread&id=' + str(root['thread_id']))
+        self.assertNotIn(image['preview_url'], html)
+        self.assertIn('Спойлер: скачать', html)
+        with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+            db.execute("UPDATE attachments SET moderation_state='hidden' WHERE id=?", [image['id']])
+        db.close()
+        html = self.old_page('/old.html?view=thread&id=' + str(root['thread_id']), self.admin)
+        self.assertNotIn(image['download_url'], html)
+
+    def test_recent_posts_table_limit_section_order_excerpts_and_reply_location(self):
+        self.assertEqual(self.ok(self.guest.get('/api/posts/recent'))['items'], [])
+        root = self.topic(title='Недавняя тема ' * 4, body='Не отмечена для главной')
+        other_section = self.ok(self.admin.post('/api/sections', {'slug': 'recent-other', 'title': 'Другой раздел'}), 201)['id']
+        other = self.topic(section_id=other_section, title='Other recent section')
+        ids = []
+        with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+            for index in range(25):
+                cursor = db.execute("INSERT INTO posts(thread_id,is_root,body,status) VALUES (?,0,?,'approved')",
+                                    [root['thread_id'], 'Текст   ответа\n' + str(index) + 'я' * 90])
+                ids.append(cursor.lastrowid)
+        db.close()
+        rows = self.ok(self.guest.get('/api/posts/recent?limit=999'))['items']
+        self.assertEqual(len(rows), 10, 'caller cannot exceed the configured ten-row cap')
+        self.assertEqual([row['id'] for row in rows], list(reversed(ids[-10:])))
+        for row in rows:
+            self.assertEqual(row['section_id'], self.section)
+            self.assertEqual(row['section_title'], 'Общий раздел')
+            self.assertLessEqual(len(row['excerpt']), 50)
+            self.assertNotIn('\n', row['excerpt'])
+            self.assertNotIn('  ', row['excerpt'])
+            self.assertEqual(row['url'], '/post.html?post=' + str(row['id']))
+        target = self.ok(self.guest.get(f'/api/posts/{ids[-1]}/location'))
+        self.assertEqual(target['page'], 2)
+        self.assertIn('#post-' + str(ids[-1]), target['url'])
+        filtered = self.ok(self.guest.get('/api/posts/recent?section_id=' + str(other_section)))['items']
+        self.assertEqual([row['id'] for row in filtered], [other['post_id']])
+        self.assertEqual(filtered[0]['section_title'], 'Другой раздел')
+        self.assertEqual(self.ok(self.guest.get('/api/posts/recent?section_id=999999999'))['items'], [])
+        for suffix in ['0', 'abc', '-1']:
+            self.ok(self.guest.get('/api/posts/recent?section_id=' + suffix), 422)
+        self.ok(self.guest.get('/api/posts/recent?section_id[]=1'), 422)
+
+    def test_recent_posts_never_exposes_unpublished_restricted_posts_or_their_replies(self):
+        root = self.topic(title='PRIVATE-RECENT-ROOT')
+        reply = self.ok(self.mod.post(f'/api/threads/{root["thread_id"]}/replies', {'body': 'PRIVATE-RECENT-REPLY'}), 201)
+        pending = self.topic(self.normal, title='PRIVATE-RECENT-PENDING')
+        clients = [self.guest, self.normal, self.mod, self.admin]
+        for client in clients:
+            ids = [row['id'] for row in self.ok(client.get('/api/posts/recent'))['items']]
+            self.assertIn(reply['post_id'], ids)
+            self.assertNotIn(pending['post_id'], ids)
+        for column, value in [('status', 'pending'), ('status', 'rejected'), ('status', 'deleted'), ('is_hidden', 1), ('is_blocked', 1)]:
+            with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+                db.execute("UPDATE posts SET status='approved',is_hidden=0,is_blocked=0 WHERE id=?", [root['post_id']])
+                db.execute(f'UPDATE posts SET {column}=? WHERE id=?', [value, root['post_id']])
+            db.close()
+            for client in clients:
+                self.assertEqual(self.ok(client.get('/api/posts/recent'))['items'], [], (column, value))
+        with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+            db.execute("UPDATE posts SET status='approved',is_hidden=0,is_blocked=0 WHERE id=?", [root['post_id']])
+            db.execute('UPDATE posts SET is_hidden=1 WHERE id=?', [reply['post_id']])
+        db.close()
+        for client in clients:
+            self.assertEqual([row['id'] for row in self.ok(client.get('/api/posts/recent'))['items']], [root['post_id']])
+        self.assertEqual([row['id'] for row in self.ok(self.admin.request('GET', '/api/posts/recent',
+            headers={'X-ForBirds-Public-View': '1'}))['items']], [root['post_id']])
+
     def test_sections_recent_five_roots_and_replies_visibility(self):
         root = self.topic()
         tid = root['thread_id']
@@ -1340,8 +1655,19 @@ class ApiTests(unittest.TestCase):
         image = self.ok(client.get(f'/api/posts/{result["post_id"]}'))['attachments'][0]
         return result, image
 
+    @staticmethod
+    def webp_dimensions(data):
+        assert data[:4] == b'RIFF' and data[8:12] == b'WEBP', data[:32]
+        if data[12:16] == b'VP8X':
+            return (int.from_bytes(data[24:27], 'little') + 1, int.from_bytes(data[27:30], 'little') + 1)
+        if data[12:16] == b'VP8L':
+            bits = int.from_bytes(data[21:25], 'little')
+            return ((bits & 16383) + 1, ((bits >> 14) & 16383) + 1)
+        assert data[12:16] == b'VP8 ' and data[23:26] == b'\x9d\x01\x2a', data[:32]
+        return tuple(value & 16383 for value in struct.unpack('<HH', data[26:30]))
+
     def test_image_previews_and_inline_originals_for_all_supported_formats(self):
-        for filename in ['wide.png', 'wide.gif', 'animated.gif', 'wide.jpg', 'wide.webp', 'portrait.png', 'small.png']:
+        for filename in ['wide.png', 'wide.gif', 'wide.jpg', 'wide.webp', 'portrait.png', 'small.png'] + (['animated.gif', 'moving.gif', 'animated.webp'] if self.has_imagick else []):
             with self.subTest(filename=filename):
                 result, image = self.image_post(filename)
                 self.assertTrue(image['is_image'])
@@ -1349,10 +1675,14 @@ class ApiTests(unittest.TestCase):
                 for endpoint in ['preview_url', 'view_url', 'download_url']:
                     self.ok(self.guest.get(image[endpoint]), 404)
                 response = self.normal.get(image['preview_url'])
-                jpeg = self.ok(response)
-                self.assertEqual(response[2]['Content-Type'], 'image/jpeg')
+                preview = self.ok(response)
+                self.assertEqual(response[2]['Content-Type'], 'image/webp')
                 expected = (32, 256) if filename == 'portrait.png' else (32, 16) if filename == 'small.png' else (256, 64)
-                self.assertEqual(self.jpeg_dimensions(jpeg), expected)
+                if filename in ['moving.gif', 'animated.webp']: expected = (64, 32)
+                self.assertEqual(self.webp_dimensions(preview), expected)
+                legacy = self.normal.get(image['preview_url'] + '?format=jpg')
+                self.assertEqual(legacy[2]['Content-Type'], 'image/jpeg')
+                self.assertEqual(self.jpeg_dimensions(self.ok(legacy)), expected)
                 self.assertIn('inline;', response[2]['Content-Disposition'])
                 self.assertIn('no-store', response[2]['Cache-Control'])
                 original = self.normal.get(image['view_url'])
@@ -1381,16 +1711,37 @@ class ApiTests(unittest.TestCase):
         self.ok(self.guest.get(reply_image['preview_url']), 404)
         self.ok(self.guest.get(reply_image['view_url']), 404)
 
+    def test_preview_format_validation_and_missing_animation_codec_rollback(self):
+        _, image = self.image_post(client=self.admin)
+        self.assertEqual(self.guest.request('HEAD', image['preview_url'])[2]['Content-Type'], 'image/webp')
+        self.assertEqual(self.guest.request('HEAD', image['preview_url'] + '?format=jpg')[2]['Content-Type'], 'image/jpeg')
+        for query in ['?format=png', '?format[]=jpg', '?format=../x']:
+            self.ok(self.guest.get(image['preview_url'] + query), 422)
+        if not self.has_imagick:
+            with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+                before = db.execute('SELECT count(*) FROM posts').fetchone()[0]
+            db.close()
+            before_files = sorted(str(p) for folder in ['uploads', 'previews'] for p in (self.storage / folder).glob('*'))
+            fields = {'section_id': self.section, 'title': 'No codec', 'body': 'Must roll back'}
+            for filename in ['moving.gif', 'animated.webp']:
+                response = self.admin.upload('/api/threads', fields, [(filename, (self.fixtures / filename).read_bytes())])
+                self.assertEqual(response[0], 503, response[1])
+                self.assertEqual(response[1]['error']['code'], 'animation_processing_unavailable')
+            with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM posts').fetchone()[0], before)
+            db.close()
+            self.assertEqual(sorted(str(p) for folder in ['uploads', 'previews'] for p in (self.storage / folder).glob('*')), before_files)
+
     def test_existing_images_regenerate_missing_previews_privately(self):
         _, image = self.image_post()
         # Simulate an upload made before thumbnail support (the derived preview is absent).
         with sqlite3.connect(self.storage / 'forum.sqlite') as db:
             name = db.execute('SELECT storage_name FROM attachments WHERE id = ?', (image['id'],)).fetchone()[0]
         db.close()
-        cached_path = self.storage / 'previews' / (name + '.jpg')
+        cached_path = self.storage / 'previews' / (name + '.webp')
         cached_path.unlink()
         preview = self.ok(self.normal.get(image['preview_url']))
-        self.assertEqual(self.jpeg_dimensions(preview), (256, 64))
+        self.assertEqual(self.webp_dimensions(preview), (256, 64))
         self.assertEqual(cached_path.read_bytes(), preview)
         self.ok(self.guest.get('/storage/previews/' + cached_path.name), 404)
 
@@ -1682,12 +2033,14 @@ class ApiTests(unittest.TestCase):
             self.ok(self.mod.request('HEAD', url), 404)
         self.ok(self.mod.post(action, {'action': 'show', 'reason': 'false positive'}))
         self.ok(self.guest.get(file['preview_url']))
+        self.ok(self.guest.get(file['preview_url'] + '?format=jpg'))
         with sqlite3.connect(self.storage / 'forum.sqlite') as db:
             stored = db.execute('SELECT storage_name FROM attachments WHERE id=?', [file['id']]).fetchone()[0]
         db.close()
         self.ok(self.mod.post(action, {'action': 'delete', 'reason': 'remove permanently'}))
         self.assertFalse((self.storage / 'uploads' / stored).exists())
         self.assertFalse((self.storage / 'previews' / (stored + '.jpg')).exists())
+        self.assertFalse((self.storage / 'previews' / (stored + '.webp')).exists())
         self.ok(self.mod.post(action, {'action': 'show', 'reason': 'cannot restore'}), 409)
         self.assertEqual(self.ok(self.guest.get(route))['body'], 'Post remains')
         self.assertEqual(len(self.ok(self.guest.get(route))['attachments']), 1)

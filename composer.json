@@ -13,6 +13,9 @@
         "ext-session": "*",
         "ext-zlib": "*"
     },
+    "suggest": {
+        "ext-imagick": "Required for animated GIF/WebP previews (ImageMagick with WebP delegate)"
+    },
     "scripts": {
         "test": "python3 -m unittest discover -s tests -v"
     }

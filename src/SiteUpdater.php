@@ -83,6 +83,30 @@ final class SiteUpdater
         return $lock;
     }
 
+    /** Fail fast if any API/CLI writer is active. Held for the entire consistent file snapshot. */
+    public function exclusiveRequests()
+    {
+        if (is_file($this->directory . '/maintenance')) throw new RuntimeException('maintenance');
+        return $this->lock('requests.lock', LOCK_EX | LOCK_NB);
+    }
+
+    /** The updater lends its exclusive lock to the fresh CLI migration via descriptor 3. */
+    public function migrationRequest()
+    {
+        if (getenv('FORBIRDS_UPDATE_GATE') !== '3') return $this->enterRequest();
+        $path = $this->directory . '/requests.lock';
+        $expected = is_link($path) ? false : @stat($path);
+        if (!$expected || !is_file($this->directory . '/maintenance')) throw new RuntimeException('Invalid inherited updater request gate.');
+        $lock = @fopen('php://fd/3', 'r+');
+        $actual = $lock ? fstat($lock) : false;
+        if (!$actual || !$expected || $actual['dev'] !== $expected['dev'] || $actual['ino'] !== $expected['ino']
+            || !is_file($this->directory . '/maintenance') || !flock($lock, LOCK_EX | LOCK_NB)) {
+            if ($lock) fclose($lock);
+            throw new RuntimeException('Invalid inherited updater request gate.');
+        }
+        return $lock;
+    }
+
     public function run(): int
     {
         if (empty($this->config['updates_enabled'])) throw new RuntimeException('updates_disabled');
@@ -134,7 +158,7 @@ final class SiteUpdater
             $state['after'] = $this->git(['rev-parse', 'HEAD'], $state);
             $this->phase($state, 'migrate');
             // Fresh process loads the NEW migration code. Same PHP binary and storage as the worker.
-            $this->command([PHP_BINARY, $root . '/bin/console.php', 'migrate'], $state, 180, 'migration_failed');
+            $this->command([PHP_BINARY, $root . '/bin/console.php', 'migrate'], $state, 180, 'migration_failed', $gate);
             $this->phase($state, 'complete');
             if (!unlink($this->directory . '/maintenance')) throw new RuntimeException('maintenance_clear_failed');
             $state['status'] = 'succeeded'; $state['finished_at'] = time(); $this->save($state);
@@ -168,13 +192,17 @@ final class SiteUpdater
         return trim($this->command(['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', ...$arguments], $state, $timeout, 'git_failed'));
     }
 
-    private function command(array $arguments, array $state, int $timeout, string $failure): string
+    private function command(array $arguments, array $state, int $timeout, string $failure, $gate = null): string
     {
         $environment = getenv();
+        unset($environment['FORBIRDS_UPDATE_GATE']);
+        if ($gate) $environment['FORBIRDS_UPDATE_GATE'] = '3';
+        $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+        if ($gate) $descriptors[3] = $gate;
         $environment['FORBIRDS_STORAGE'] = realpath($this->config['storage']);
         $environment['GIT_TERMINAL_PROMPT'] = '0'; $environment['GCM_INTERACTIVE'] = 'never';
         $environment['GIT_SSH_COMMAND'] = 'ssh -oBatchMode=yes -oConnectTimeout=15';
-        $process = proc_open($arguments, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $this->root, $environment, ['bypass_shell' => true]);
+        $process = proc_open($arguments, $descriptors, $pipes, $this->root, $environment, ['bypass_shell' => true]);
         if (!is_resource($process)) throw new RuntimeException($failure);
         fclose($pipes[0]); stream_set_blocking($pipes[1], false); stream_set_blocking($pipes[2], false);
         $output = ''; $total = 0; $started = microtime(true); $exit = -1;

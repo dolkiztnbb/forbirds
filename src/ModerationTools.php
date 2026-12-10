@@ -119,7 +119,8 @@ trait ModerationTools
         });
         if (in_array($action, ['delete', 'hashban'], true)) {
             foreach ([$this->config['storage'] . '/uploads/' . $file['storage_name'],
-                (new ImagePreview($this->config['storage']))->path($file['storage_name'])] as $path) {
+                (new ImagePreview($this->config['storage']))->path($file['storage_name']),
+                (new ImagePreview($this->config['storage']))->path($file['storage_name'], 'jpg')] as $path) {
                 if (is_file($path) && !@unlink($path)) error_log('Cannot purge moderated attachment #' . $id);
             }
         }
@@ -235,7 +236,7 @@ trait ModerationTools
     {
         if ($path === '/api/admin/update') {
             $actor = $this->requireAdmin();
-            $this->rateLimit('site-update', 5, 300);
+            $this->rateLimit('site-update');
             if (array_diff(array_keys($this->input), ['password', 'confirm']) || ($this->input['confirm'] ?? null) !== 'UPDATE') $this->invalid('Подтвердите обновление сайта.');
             $password = $this->password();
             if (!password_verify($password, $actor['password_hash'])) throw new ApiError(403, 'password_failed', 'Неверный текущий пароль.');

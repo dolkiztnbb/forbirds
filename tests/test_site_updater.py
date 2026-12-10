@@ -51,6 +51,8 @@ class SiteUpdaterTests(unittest.TestCase):
         (self.seed / 'revision.txt').write_text('new')
         (self.seed / 'bin/console.php').write_text('''<?php
         $storage = getenv('FORBIRDS_STORAGE');
+        require getenv('UPDATER_SOURCE');
+        $gate = (new ForBirds\\SiteUpdater(['storage'=>$storage]))->migrationRequest();
         file_put_contents($storage . '/migration-called', $argv[1]);
         if (''' + ('true' if failing else 'false') + ''') exit(7);
         $db = new PDO('sqlite:' . $storage . '/forum.sqlite');

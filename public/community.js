@@ -88,7 +88,7 @@ export function communityUI({ api, post, viewer, restricted, presentation, setti
     const sort = select({ newest: t('Недавно зарегистрировались'), posts: t('Больше всего постов'), name: t('По имени') }, params.get('sort') || 'newest'); sort.name = 'sort';
     const submit = el('button', t('Найти пользователей')); submit.type = 'submit';
     form.append(hidden, field(t('Поиск по людям'), search), field(t('Сортировка'), sort), submit);
-    // root.append(el('p', t('Все пользователи форума. В статистике учитываются только публичные опубликованные посты.'), 'community-intro'), form);
+    root.append(form);
     const q = new URLSearchParams({ q: search.value, sort: sort.value, page: params.get('page') || '1', limit: '20' });
     const data = await api('/users?' + q), grid = el('div', null, 'people-grid');
     for (const user of data.items) {

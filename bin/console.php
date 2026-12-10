@@ -7,13 +7,40 @@ if (PHP_SAPI !== 'cli') {
     http_response_code(404);
     exit;
 }
-$config = require dirname(__DIR__) . '/src/bootstrap.php';
 try {
+    $config = require dirname(__DIR__) . '/src/bootstrap.php';
     $command = $argv[1] ?? '';
-    if (!in_array($command, ['install', 'migrate', 'create-admin', 'prune-identities', 'reindex-media', 'purge-banned-media', 'import-network-list', 'network-status', 'remove-network-ban'], true)) {
-        throw new RuntimeException("Команды: install | migrate | create-admin USERNAME | prune-identities | reindex-media | purge-banned-media | import-network-list tor|i2p FILE | network-status | remove-network-ban ID REASON");
+    if (!in_array($command, ['install', 'migrate', 'create-admin', 'prune-identities', 'reindex-media', 'purge-banned-media', 'import-network-list', 'network-status', 'remove-network-ban', 'doctor', 'backup', 'backup-verify', 'backup-restore', 'backup-prune'], true)) {
+        throw new RuntimeException("Команды: install | migrate | create-admin USERNAME | prune-identities | reindex-media | purge-banned-media | import-network-list tor|i2p FILE | network-status | remove-network-ban ID REASON | doctor [--json] | backup [DIRECTORY] | backup-verify DIRECTORY | backup-restore BACKUP NEW_DIRECTORY | backup-prune DIRECTORY --keep=N [--apply]");
     }
     umask(0077);
+    if ($command === 'doctor') {
+        if (count($argv) > 3 || (isset($argv[2]) && $argv[2] !== '--json')) throw new RuntimeException('Usage: doctor [--json]');
+        $report = ForBirds\Doctor::run($config);
+        if (($argv[2] ?? '') === '--json') echo json_encode($report, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
+        else foreach ($report['checks'] as $check) echo strtoupper($check['status']) . ' ' . $check['name'] . ': ' . $check['message'] . "\n";
+        exit($report['ok'] ? 0 : 1);
+    }
+    if (str_starts_with($command, 'backup')) {
+        $backups = new ForBirds\Backup($config);
+        if ($command === 'backup' && count($argv) <= 3) {
+            echo $backups->create($argv[2] ?? ($config['storage'] . '/backups')) . "\n";
+        } elseif ($command === 'backup-verify' && count($argv) === 3) {
+            $manifest = $backups->verify($argv[2]);
+            echo 'Verified ' . $manifest['id'] . ': ' . count($manifest['files']) . " files.\n";
+        } elseif ($command === 'backup-restore' && count($argv) === 4) {
+            echo $backups->restore($argv[2], $argv[3]) . "\n";
+        } elseif ($command === 'backup-prune' && in_array(count($argv), [4, 5], true)
+            && preg_match('/\A--keep=([1-9][0-9]{0,3})\z/', $argv[3], $match) && (!isset($argv[4]) || $argv[4] === '--apply')) {
+            $apply = isset($argv[4]);
+            foreach ($backups->prune($argv[2], (int) $match[1], $apply) as $name) echo ($apply ? 'Removed ' : 'Would remove ') . $name . "\n";
+            if (!$apply) echo "Dry run only; add --apply to delete verified older backups.\n";
+        } else throw new RuntimeException('Invalid backup command/arguments.');
+        exit;
+    }
+    // All data-changing CLI commands participate in the same gate as API requests/backups.
+    $updater = new ForBirds\SiteUpdater($config);
+    $requestGate = $command === 'migrate' ? $updater->migrationRequest() : $updater->enterRequest();
     foreach (['', '/sessions', '/uploads', '/previews', '/avatars'] as $directory) {
         $path = $config['storage'] . $directory;
         if (!is_dir($path) && !mkdir($path, 0700, true)) {
@@ -59,7 +86,7 @@ try {
                 $hashes['sha256'], $hashes['dhash'], $hashes['ahash'], $file['id']]);
             if ($command === 'purge-banned-media' && $screening->matches($hashes)) {
                 $db->prepare("UPDATE attachments SET moderation_state='deleted' WHERE id=?")->execute([$file['id']]);
-                foreach ([$path, (new ForBirds\ImagePreview($config['storage']))->path($file['storage_name'])] as $remove) {
+                foreach ([$path, (new ForBirds\ImagePreview($config['storage']))->path($file['storage_name']), (new ForBirds\ImagePreview($config['storage']))->path($file['storage_name'], 'jpg')] as $remove) {
                     if (is_file($remove) && !unlink($remove)) throw new RuntimeException('Cannot purge media.');
                 }
             }

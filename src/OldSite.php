@@ -153,7 +153,7 @@ final class OldSite
             foreach ($data['items'] as $user) $out .= '<tr><td>' . $this->a($user['username'], ['view' => 'profile', 'id' => $user['id']]) . '</td><td>' . $user['post_count'] . '</td></tr>';
             return [$this->t('Сообщество'), $out . '</table>' . $this->pagination($data)];
         }
-        $filter = ['page' => $q['page'], 'limit' => 20];
+        $filter = ['page' => $q['page'], 'limit' => 20, 'include' => 'posts'];
         $title = $this->t($q['view'] === 'home' ? 'Главная' : 'Все темы');
         if (isset($q['section_id'])) {
             $section = array_values(array_filter($sections, fn ($s) => $s['id'] === $q['section_id']))[0] ?? null;
@@ -166,7 +166,7 @@ final class OldSite
         $recent = $this->get('/api/posts/recent', isset($q['section_id']) ? ['section_id' => $q['section_id']] : []);
         $out = $this->recent($recent['items'], !isset($q['section_id']));
         foreach ($data['items'] as $item) {
-            $post = $this->get('/api/posts/' . $item['post_id']);
+            $post = $item['post'];
             $out .= $this->post($post, $item['title']) . '<p class="post-links">' . $this->a($this->word('Ответы'), ['view' => 'thread', 'id' => $item['id']]) . ' (' . $item['reply_count'] . ')</p>';
         }
         if (!$data['items']) $out .= '<p>' . $this->t('Тем пока нет.') . '</p>';
@@ -197,7 +197,7 @@ final class OldSite
         foreach ($post['attachments'] as $file) {
             if (!$file['download_url']) continue;
             $out .= '<div class="file-box">';
-            if ($file['is_image'] && !$file['spoiler']) $out .= '<a href="' . self::h($file['download_url']) . '"><img src="' . self::h($file['preview_url']) . '" alt="' . self::h($file['original_name']) . '"></a><br>';
+            if ($file['is_image'] && !$file['spoiler']) $out .= '<a href="' . self::h($file['download_url']) . '"><img src="' . self::h($file['preview_url'] . '?format=jpg') . '" alt="' . self::h($file['original_name']) . '"></a><br>';
             $out .= '<a href="' . self::h($file['download_url']) . '">' . $this->t($file['spoiler'] ? 'Спойлер: скачать' : 'Скачать') . ': ' . self::h($file['original_name']) . '</a> (' . (int) $file['byte_size'] . ' bytes)</div>';
         }
         foreach ($post['reactions'] as $reaction) {

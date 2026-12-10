@@ -2,6 +2,8 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/Database.php';
+require_once __DIR__ . '/Backup.php';
+require_once __DIR__ . '/Doctor.php';
 require_once __DIR__ . '/AuthSession.php';
 require_once __DIR__ . '/BannerRotation.php';
 require_once __DIR__ . '/PostCache.php';
@@ -18,6 +20,7 @@ require_once __DIR__ . '/ReactionCatalog.php';
 require_once __DIR__ . '/Reactions.php';
 require_once __DIR__ . '/Community.php';
 require_once __DIR__ . '/Api.php';
+require_once __DIR__ . '/ImageAnimation.php';
 require_once __DIR__ . '/ImagePreview.php';
 require_once __DIR__ . '/MediaFile.php';
 require_once __DIR__ . '/FlashFile.php';

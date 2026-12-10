@@ -545,11 +545,24 @@ final class Api
             ? "(SELECT count(*) FROM posts r WHERE r.thread_id = t.id AND r.is_root = 0 AND r.status = 'pending')" : '0';
         $bumpOrder = "(SELECT coalesce(max(bp.bump_order),0) FROM posts bp WHERE bp.thread_id=t.id AND bp.status='approved' AND bp.is_hidden=0 AND bp.is_blocked=0) DESC, t.id DESC";
         $order = ($this->isStaff() ? "(p.status = 'pending') DESC, (pending_reply_count > 0) DESC, " : '') . $bumpOrder;
-        return $this->page("SELECT t.*, p.id AS post_id, p.body, p.user_id, p.status, u.username,
+        $data = $this->page("SELECT t.*, p.id AS post_id, p.body, p.user_id, p.status, u.username,
             (SELECT count(*) FROM posts r WHERE r.thread_id = t.id AND r.is_root = 0 AND r.status IN $statuses AND $replyVisible) AS reply_count,
             $pendingCount AS pending_reply_count
             FROM threads t JOIN posts p ON p.thread_id = t.id AND p.is_root = 1
             LEFT JOIN users u ON u.id = p.user_id WHERE " . implode(' AND ', $where) . ' ORDER BY ' . $order, $params);
+        if (isset($_GET['include'])) {
+            if ($_GET['include'] !== 'posts') $this->invalid('Некорректный состав ленты.');
+            $ids = array_column($data['items'], 'post_id');
+            $posts = $ids ? $this->all('SELECT p.*,u.username,u.role AS author_role,u.is_banned AS author_banned,
+                u.avatar_name AS author_avatar_name,u.flag_file AS author_flag_file FROM posts p LEFT JOIN users u ON u.id=p.user_id
+                WHERE p.status IN ' . $statuses . ' AND ' . $this->unrestrictedSql('p') . ' AND p.id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')', $ids) : [];
+            $byId = [];
+            foreach ($this->hydratePosts($posts) as $post) $byId[$post['id']] = $post;
+            $data['items'] = array_values(array_filter($data['items'], static fn ($item) => isset($byId[$item['post_id']])));
+            foreach ($data['items'] as &$item) $item['post'] = $byId[$item['post_id']];
+            unset($item);
+        }
+        return $data;
     }
 
     private function thread(int $id): array
@@ -559,22 +572,29 @@ final class Api
         if (!$thread || !$root) {
             $this->notFound();
         }
-        $thread['post'] = $this->postWithAttachments($this->visiblePost((int) $root['id']));
+        $rootPost = $this->visiblePost((int) $root['id']);
         $params = [$id];
         $condition = $this->replyVisibility($params);
         $replies = $this->page("SELECT p.*, u.username, u.role AS author_role, u.is_banned AS author_banned, u.avatar_name AS author_avatar_name, u.flag_file AS author_flag_file
             FROM posts p LEFT JOIN users u ON u.id = p.user_id
             WHERE p.thread_id = ? AND p.is_root = 0 AND $condition ORDER BY p.id", $params);
-        $replies['items'] = array_map(fn ($post) => $this->postWithAttachments($post), $replies['items']);
-        $thread['replies'] = $replies;
+        $tail = [];
         if (isset($_GET['live'])) {
             if ($_GET['live'] !== '1') $this->invalid('Некорректный режим live.');
             // A bounded live tail crosses pagination boundaries without navigating away or exposing hidden posts.
             $tail = $this->all("SELECT p.*,u.username,u.role AS author_role,u.is_banned AS author_banned,u.avatar_name AS author_avatar_name,u.flag_file AS author_flag_file
                 FROM posts p LEFT JOIN users u ON u.id=p.user_id WHERE p.thread_id=? AND p.is_root=0 AND $condition ORDER BY p.id DESC LIMIT 20", $params);
             $thread['section_archived'] = (int) $this->one('SELECT is_archived FROM sections WHERE id=?', [$thread['section_id']])['is_archived'];
-            $thread['live_tail'] = array_map(fn ($post) => $this->postWithAttachments($post), array_reverse($tail));
+            $tail = array_reverse($tail);
             $thread['live_scope'] = hash('sha256', json_encode([$this->publicUser($this->user, true), $this->privacyEnabled()], JSON_THROW_ON_ERROR));
+        }
+        $enriched = [];
+        foreach ($this->hydratePosts([$rootPost, ...$replies['items'], ...$tail]) as $post) $enriched[$post['id']] = $post;
+        $thread['post'] = $enriched[$rootPost['id']];
+        $replies['items'] = array_map(static fn ($post) => $enriched[$post['id']], $replies['items']);
+        $thread['replies'] = $replies;
+        if (isset($_GET['live'])) {
+            $thread['live_tail'] = array_map(static fn ($post) => $enriched[$post['id']], $tail);
             $thread['live_version'] = ThreadEvents::version($thread);
         }
         return $thread;
@@ -665,6 +685,7 @@ final class Api
                     if (ImagePreview::isImage($file['mime'])) {
                         $previews = new ImagePreview($this->config['storage']);
                         $moved[] = $previews->path($name);
+                        $moved[] = $previews->path($name, 'jpg');
                         $previews->ensure($destination, $name, $file['mime']);
                     }
                     $this->run('INSERT INTO attachments(post_id,storage_name,original_name,mime_type,byte_size,spoiler,sha256,dhash,ahash) VALUES (?,?,?,?,?,?,?,?,?)', [
@@ -853,29 +874,46 @@ final class Api
 
     private function postWithAttachments(array $post): array
     {
-        $post['avatar_url'] = $this->avatarUrl($post['user_id'] ?? null, $post['author_avatar_name'] ?? null);
-        $post['flag'] = $this->flags->find($post['author_flag_file'] ?? null);
-        unset($post['moderated_by'], $post['author_avatar_name'], $post['author_flag_file']);
-        $post['reactions'] = $this->reactionSummary((int) $post['id']);
-        $post['attachments'] = [];
-        foreach ($this->all('SELECT * FROM attachments WHERE post_id = ? ORDER BY id', [$post['id']]) as $stored) {
-            $stored = $this->indexedAttachment($stored);
-            $blocked = $stored['sha256'] && (new MediaBans($this->db))->matches($stored);
-            $available = $stored['moderation_state'] === 'visible' && !$blocked;
-            if (!$available && !$this->isStaff()) continue;
-            $file = array_intersect_key($stored, array_flip(['id','original_name','mime_type','byte_size','spoiler','moderation_state']));
-            $file['blocked'] = (bool) $blocked;
-            $base = '/api/attachments/' . $file['id'];
-            $file['download_url'] = $available ? $base . '/download' : null;
-            $file['is_flash'] = FlashFile::isFlash($file['mime_type'], $file['original_name']);
-            $file['is_image'] = ImagePreview::isImage($file['mime_type']);
-            $file['is_audio'] = MediaFile::isAudio($file['mime_type'], $file['original_name']);
-            $file['is_video'] = !$file['is_audio'] && MediaFile::isVideo($file['mime_type']);
-            $file['view_url'] = $available && ($file['is_image'] || $file['is_video'] || $file['is_audio'] || $file['is_flash']) ? $base . '/view' : null;
-            $file['preview_url'] = $available && $file['is_image'] ? $base . '/preview' : null;
-            $post['attachments'][] = $file;
+        return $this->hydratePosts([$post])[0];
+    }
+
+    /** Input posts MUST already have passed the existing visibility predicates. No shared content cache. */
+    private function hydratePosts(array $posts): array
+    {
+        if (!$posts) return [];
+        $ids = array_values(array_unique(array_column($posts, 'id')));
+        $reactions = $this->reactionSummaries($ids);
+        $rows = $this->all('SELECT * FROM attachments WHERE post_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ') ORDER BY id', $ids);
+        foreach ($rows as &$row) $row = $this->indexedAttachment($row);
+        unset($row);
+        $banned = (new MediaBans($this->db))->matchesMany($rows);
+        $byPost = [];
+        foreach ($rows as $key => $stored) $byPost[$stored['post_id']][] = $stored + ['blocked_in_batch' => $banned[$key]];
+        foreach ($posts as &$post) {
+            $post['avatar_url'] = $this->avatarUrl($post['user_id'] ?? null, $post['author_avatar_name'] ?? null);
+            $post['flag'] = $this->flags->find($post['author_flag_file'] ?? null);
+            unset($post['moderated_by'], $post['author_avatar_name'], $post['author_flag_file']);
+            $post['reactions'] = $reactions[$post['id']];
+            $post['attachments'] = [];
+            foreach ($byPost[$post['id']] ?? [] as $stored) {
+                $blocked = $stored['blocked_in_batch'];
+                $available = $stored['moderation_state'] === 'visible' && !$blocked;
+                if (!$available && !$this->isStaff()) continue;
+                $file = array_intersect_key($stored, array_flip(['id','original_name','mime_type','byte_size','spoiler','moderation_state']));
+                $file['blocked'] = (bool) $blocked;
+                $base = '/api/attachments/' . $file['id'];
+                $file['download_url'] = $available ? $base . '/download' : null;
+                $file['is_flash'] = FlashFile::isFlash($file['mime_type'], $file['original_name']);
+                $file['is_image'] = ImagePreview::isImage($file['mime_type']);
+                $file['is_audio'] = MediaFile::isAudio($file['mime_type'], $file['original_name']);
+                $file['is_video'] = !$file['is_audio'] && MediaFile::isVideo($file['mime_type']);
+                $file['view_url'] = $available && ($file['is_image'] || $file['is_video'] || $file['is_audio'] || $file['is_flash']) ? $base . '/view' : null;
+                $file['preview_url'] = $available && $file['is_image'] ? $base . '/preview' : null;
+                $post['attachments'][] = $file;
+            }
         }
-        return $post;
+        unset($post);
+        return $posts;
     }
 
     private function validateFiles(): array
@@ -979,10 +1017,12 @@ final class Api
         $disposition = 'attachment';
         $name = $file['original_name'];
         if ($variant === 'preview') {
-            $path = (new ImagePreview($this->config['storage']))->ensure($path, $file['storage_name'], $file['mime_type']);
-            $mime = 'image/jpeg';
+            $format = $_GET['format'] ?? 'webp';
+            if (!is_string($format) || !in_array($format, ['webp', 'jpg'], true)) $this->invalid('Некорректный формат превью.');
+            $path = (new ImagePreview($this->config['storage']))->ensure($path, $file['storage_name'], $file['mime_type'], $format);
+            $mime = $format === 'webp' ? 'image/webp' : 'image/jpeg';
             $disposition = 'inline';
-            $name = 'preview.jpg';
+            $name = 'preview.' . $format;
         } elseif ($variant === 'view' && !FlashFile::isFlash($file['mime_type'], $file['original_name'])) {
             $mime = MediaFile::playbackMime($file['mime_type'], $file['original_name']);
             $disposition = 'inline';

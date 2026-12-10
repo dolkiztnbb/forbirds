@@ -119,7 +119,8 @@ trait ModerationTools
         });
         if (in_array($action, ['delete', 'hashban'], true)) {
             foreach ([$this->config['storage'] . '/uploads/' . $file['storage_name'],
-                (new ImagePreview($this->config['storage']))->path($file['storage_name'])] as $path) {
+                (new ImagePreview($this->config['storage']))->path($file['storage_name']),
+                (new ImagePreview($this->config['storage']))->path($file['storage_name'], 'jpg')] as $path) {
                 if (is_file($path) && !@unlink($path)) error_log('Cannot purge moderated attachment #' . $id);
             }
         }

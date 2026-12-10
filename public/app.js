@@ -443,7 +443,7 @@ function renderPost(item, { title = '', threadLink = true, replyCount, pendingRe
     a.className = 'role-' + (item.author_role === 'moderator' ? 'mod' : item.author_role || 'user');
     if (item.author_banned) { const s = node('s'); s.append(a); name.append(s); } else name.append(a);
   } else name.textContent = username;
-  const avatar = node('img', null, 'avatar'); avatar.src = item.avatar_url || '/avatars/noavatar.png'; avatar.alt = ''; avatar.width = 100; avatar.height = 100;
+  const avatar = node('img', null, 'avatar'); avatar.src = item.avatar_url || '/avatars/noavatar.png'; avatar.alt = ''; avatar.width = 100; avatar.height = 100; avatar.loading = 'lazy'; avatar.decoding = 'async';
   author.append(name, node('div', roleLabels[item.author_role] || t("Гость"), 'author-rank'), avatar);
   if (admin()) author.append(moderation.identityBadge(item.id));
   if (item.flag) author.append(flagBadge(item.flag));
@@ -490,7 +490,7 @@ function renderPost(item, { title = '', threadLink = true, replyCount, pendingRe
         const image = node('img', null, file.spoiler ? 'spoiler-marker img2x' : 'attachment-preview');
         image.src = file.spoiler ? '/static/preview/spolier.png' : file.preview_url;
         image.alt = file.spoiler ? t("Изображение под спойлером") : t("Превью: ") + file.original_name;
-        image.loading = 'lazy';
+        image.loading = 'lazy'; image.decoding = 'async';
         open.append(image); box.append(open, node('div', file.original_name));
         box.append(link(t("Скачать полноразмерную картинку"), file.download_url));
       } else if (file.is_flash) {
@@ -581,11 +581,12 @@ async function loadFeed() {
   else query.set('featured', '1');
   $('#page-title').textContent = title; $('#feed-description').textContent = description;
   const container = $('#feed');
+  query.set('include', 'posts');
   const recentQuery = new URLSearchParams();
   if (sectionId) recentQuery.set('section_id', sectionId);
   const [data, recent] = await Promise.all([api('/threads?' + query), api('/posts/recent?' + recentQuery)]);
   renderRecentPosts($('#recent-posts'), recent.items, { showSection: !sectionId });
-  const posts = await Promise.all(data.items.map(t => api('/posts/' + t.post_id).then(p => ({ ...t, post: p })).catch(() => null)));
+  const posts = data.items.filter(item => item.post);
   container.replaceChildren();
   for (const item of posts.filter(Boolean)) container.append(renderPost(item.post, { title: item.title, replyCount: item.reply_count, pendingReplyCount: item.pending_reply_count }));
   if (!posts.filter(Boolean).length) empty(container, t("Тем пока нет. Создайте первую тему или выберите другой раздел."));

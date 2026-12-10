@@ -141,6 +141,7 @@ class ApiTests(unittest.TestCase):
                                     input=stdin, text=True, capture_output=True, timeout=30)
             if result.returncode:
                 raise RuntimeError(result.stdout + result.stderr)
+        cls.has_imagick = subprocess.run(cls.php + ['-r', r"require 'src/bootstrap.php'; echo \ForBirds\ImageAnimation::available() ? '1' : '0';"], cwd=ROOT, env=cls.env, capture_output=True, text=True).stdout.strip() == '1'
         cls.fixtures = cls.storage / 'fixtures'
         cls.fixtures.mkdir()
         fixture_code = r'''$dir = getenv('FORBIRDS_STORAGE') . '/fixtures/';
@@ -172,6 +173,8 @@ class ApiTests(unittest.TestCase):
         delay = b'\x21\xf9\x04\x00\x0a\x00\x00\x00'
         animation = b'GIF89a' + gif[6:table_end] + b'\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00' + delay + frame + delay + frame + b'\x3b'
         (cls.fixtures / 'animated.gif').write_bytes(animation)
+        for filename in ['animated.webp', 'moving.gif']:
+            (cls.fixtures / filename).write_bytes((ROOT / 'tests/fixtures' / filename).read_bytes())
         for filename in [p.name for p in (ROOT / 'tests/fixtures').glob('sample.*')]:
             (cls.fixtures / filename).write_bytes((ROOT / 'tests' / 'fixtures' / filename).read_bytes())
         with socket.socket() as sock:
@@ -553,6 +556,51 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('network unit OK', result.stdout)
 
+    def test_expanded_feed_matches_single_posts_reactions_and_redaction(self):
+        first, _ = self.reaction_images()
+        root = self.ok(self.admin.upload('/api/threads', {
+            'section_id': self.section, 'title': 'Expanded feed', 'body': 'Batch root',
+        }, [('public.txt', b'public attachment')]), 201)
+        self.topic(title='Second batch root')
+        self.ok(self.normal.post(f'/api/posts/{root["post_id"]}/reactions', {'reaction': first}))
+        for client in [self.guest, self.normal, self.admin]:
+            ordinary = self.ok(client.get('/api/threads'))
+            expanded = self.ok(client.get('/api/threads?include=posts'))
+            stripped = {**expanded, 'items': [{k: v for k, v in item.items() if k != 'post'} for item in expanded['items']]}
+            self.assertEqual(ordinary, stripped, 'default response contract must be unchanged')
+            for item in expanded['items']:
+                self.assertEqual(item['post'], self.ok(client.get(f'/api/posts/{item["post_id"]}')))
+                for secret in ['author_ip', 'browser_id', 'fingerprint', 'moderated_by']:
+                    self.assertNotIn(secret, item['post'])
+                for attachment in item['post']['attachments']:
+                    self.assertNotIn('storage_name', attachment)
+                    self.assertNotIn('sha256', attachment)
+        self.ok(self.guest.get('/api/threads?include=anything'), 422)
+        self.ok(self.guest.get('/api/threads?include[]=posts'), 422)
+        self.assertEqual(len(self.ok(self.guest.get('/api/threads?include=posts&limit=1'))['items']), 1)
+
+    def test_expanded_feed_respects_moderation_bans_and_public_view(self):
+        public = self.topic(title='Public batch topic')
+        pending = self.topic(self.normal, title='Private batch topic')
+        restricted = self.topic(title='Hidden batch topic')
+        with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+            db.execute('UPDATE posts SET is_hidden=1 WHERE id=?', [restricted['post_id']])
+        db.close()
+        path = '/api/threads?include=posts'
+        self.assertEqual([p['post_id'] for p in self.ok(self.guest.get(path))['items']], [public['post_id']])
+        self.assertEqual(len(self.ok(self.admin.get(path))['items']), 3)
+        downgraded = self.ok(self.admin.request('GET', path, headers={'X-ForBirds-Public-View': '1'}))
+        self.assertEqual(downgraded, self.ok(self.guest.get(path)))
+        self.moderate(pending['post_id'])
+        self.assertEqual(len(self.ok(self.guest.get(path))['items']), 2)
+        image_root, image = self.image_post(client=self.admin)
+        self.ok(self.mod.post(f'/api/attachments/{image["id"]}/moderate', {'action': 'hashban', 'reason': 'Batch test ban'}))
+        for client in [self.guest, self.admin]:
+            item = next(i for i in self.ok(client.get(path))['items'] if i['post_id'] == image_root['post_id'])
+            self.assertEqual(item['post'], self.ok(client.get(f'/api/posts/{image_root["post_id"]}')))
+        guest_image = next(i for i in self.ok(self.guest.get(path))['items'] if i['post_id'] == image_root['post_id'])
+        self.assertEqual(guest_image['post']['attachments'], [])
+
     def test_reactions_catalog_rejects_unsafe_files(self):
         directory = self.storage / 'reactions-catalog'
         directory.mkdir()
@@ -867,7 +915,7 @@ class ApiTests(unittest.TestCase):
         uid = self.ids['normal']
         result = self.topic(self.normal)
         old_path = None
-        for filename in ['wide.png', 'wide.jpg', 'animated.gif', 'wide.webp']:
+        for filename in ['wide.png', 'wide.jpg', 'animated.gif', 'wide.webp'] + (['animated.webp'] if self.has_imagick else []):
             updated = self.ok(self.normal.upload('/api/me/profile', {'description': 'Аватар'}, [
                 (filename, (self.fixtures / filename).read_bytes())], file_field='avatar'))
             url = updated['avatar_url']
@@ -876,7 +924,7 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(response[2]['Content-Type'], 'image/jpeg')
             self.assertEqual(response[2]['X-Content-Type-Options'], 'nosniff')
             self.assertIn('no-store', response[2]['Cache-Control'])
-            self.assertEqual(self.jpeg_dimensions(jpeg), (256, 64))
+            self.assertEqual(self.jpeg_dimensions(jpeg), (64, 32) if filename == 'animated.webp' else (256, 64))
             self.assertNotEqual(jpeg, (self.fixtures / filename).read_bytes())
             self.assertEqual(self.ok(self.normal.get(f'/api/posts/{result["post_id"]}'))['avatar_url'], url)
             self.assertEqual(self.ok(self.normal.get(f'/api/threads/{result["thread_id"]}'))['post']['avatar_url'], url)
@@ -1607,8 +1655,19 @@ class ApiTests(unittest.TestCase):
         image = self.ok(client.get(f'/api/posts/{result["post_id"]}'))['attachments'][0]
         return result, image
 
+    @staticmethod
+    def webp_dimensions(data):
+        assert data[:4] == b'RIFF' and data[8:12] == b'WEBP', data[:32]
+        if data[12:16] == b'VP8X':
+            return (int.from_bytes(data[24:27], 'little') + 1, int.from_bytes(data[27:30], 'little') + 1)
+        if data[12:16] == b'VP8L':
+            bits = int.from_bytes(data[21:25], 'little')
+            return ((bits & 16383) + 1, ((bits >> 14) & 16383) + 1)
+        assert data[12:16] == b'VP8 ' and data[23:26] == b'\x9d\x01\x2a', data[:32]
+        return tuple(value & 16383 for value in struct.unpack('<HH', data[26:30]))
+
     def test_image_previews_and_inline_originals_for_all_supported_formats(self):
-        for filename in ['wide.png', 'wide.gif', 'animated.gif', 'wide.jpg', 'wide.webp', 'portrait.png', 'small.png']:
+        for filename in ['wide.png', 'wide.gif', 'wide.jpg', 'wide.webp', 'portrait.png', 'small.png'] + (['animated.gif', 'moving.gif', 'animated.webp'] if self.has_imagick else []):
             with self.subTest(filename=filename):
                 result, image = self.image_post(filename)
                 self.assertTrue(image['is_image'])
@@ -1616,10 +1675,14 @@ class ApiTests(unittest.TestCase):
                 for endpoint in ['preview_url', 'view_url', 'download_url']:
                     self.ok(self.guest.get(image[endpoint]), 404)
                 response = self.normal.get(image['preview_url'])
-                jpeg = self.ok(response)
-                self.assertEqual(response[2]['Content-Type'], 'image/jpeg')
+                preview = self.ok(response)
+                self.assertEqual(response[2]['Content-Type'], 'image/webp')
                 expected = (32, 256) if filename == 'portrait.png' else (32, 16) if filename == 'small.png' else (256, 64)
-                self.assertEqual(self.jpeg_dimensions(jpeg), expected)
+                if filename in ['moving.gif', 'animated.webp']: expected = (64, 32)
+                self.assertEqual(self.webp_dimensions(preview), expected)
+                legacy = self.normal.get(image['preview_url'] + '?format=jpg')
+                self.assertEqual(legacy[2]['Content-Type'], 'image/jpeg')
+                self.assertEqual(self.jpeg_dimensions(self.ok(legacy)), expected)
                 self.assertIn('inline;', response[2]['Content-Disposition'])
                 self.assertIn('no-store', response[2]['Cache-Control'])
                 original = self.normal.get(image['view_url'])
@@ -1648,16 +1711,37 @@ class ApiTests(unittest.TestCase):
         self.ok(self.guest.get(reply_image['preview_url']), 404)
         self.ok(self.guest.get(reply_image['view_url']), 404)
 
+    def test_preview_format_validation_and_missing_animation_codec_rollback(self):
+        _, image = self.image_post(client=self.admin)
+        self.assertEqual(self.guest.request('HEAD', image['preview_url'])[2]['Content-Type'], 'image/webp')
+        self.assertEqual(self.guest.request('HEAD', image['preview_url'] + '?format=jpg')[2]['Content-Type'], 'image/jpeg')
+        for query in ['?format=png', '?format[]=jpg', '?format=../x']:
+            self.ok(self.guest.get(image['preview_url'] + query), 422)
+        if not self.has_imagick:
+            with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+                before = db.execute('SELECT count(*) FROM posts').fetchone()[0]
+            db.close()
+            before_files = sorted(str(p) for folder in ['uploads', 'previews'] for p in (self.storage / folder).glob('*'))
+            fields = {'section_id': self.section, 'title': 'No codec', 'body': 'Must roll back'}
+            for filename in ['moving.gif', 'animated.webp']:
+                response = self.admin.upload('/api/threads', fields, [(filename, (self.fixtures / filename).read_bytes())])
+                self.assertEqual(response[0], 503, response[1])
+                self.assertEqual(response[1]['error']['code'], 'animation_processing_unavailable')
+            with sqlite3.connect(self.storage / 'forum.sqlite') as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM posts').fetchone()[0], before)
+            db.close()
+            self.assertEqual(sorted(str(p) for folder in ['uploads', 'previews'] for p in (self.storage / folder).glob('*')), before_files)
+
     def test_existing_images_regenerate_missing_previews_privately(self):
         _, image = self.image_post()
         # Simulate an upload made before thumbnail support (the derived preview is absent).
         with sqlite3.connect(self.storage / 'forum.sqlite') as db:
             name = db.execute('SELECT storage_name FROM attachments WHERE id = ?', (image['id'],)).fetchone()[0]
         db.close()
-        cached_path = self.storage / 'previews' / (name + '.jpg')
+        cached_path = self.storage / 'previews' / (name + '.webp')
         cached_path.unlink()
         preview = self.ok(self.normal.get(image['preview_url']))
-        self.assertEqual(self.jpeg_dimensions(preview), (256, 64))
+        self.assertEqual(self.webp_dimensions(preview), (256, 64))
         self.assertEqual(cached_path.read_bytes(), preview)
         self.ok(self.guest.get('/storage/previews/' + cached_path.name), 404)
 
@@ -1949,12 +2033,14 @@ class ApiTests(unittest.TestCase):
             self.ok(self.mod.request('HEAD', url), 404)
         self.ok(self.mod.post(action, {'action': 'show', 'reason': 'false positive'}))
         self.ok(self.guest.get(file['preview_url']))
+        self.ok(self.guest.get(file['preview_url'] + '?format=jpg'))
         with sqlite3.connect(self.storage / 'forum.sqlite') as db:
             stored = db.execute('SELECT storage_name FROM attachments WHERE id=?', [file['id']]).fetchone()[0]
         db.close()
         self.ok(self.mod.post(action, {'action': 'delete', 'reason': 'remove permanently'}))
         self.assertFalse((self.storage / 'uploads' / stored).exists())
         self.assertFalse((self.storage / 'previews' / (stored + '.jpg')).exists())
+        self.assertFalse((self.storage / 'previews' / (stored + '.webp')).exists())
         self.ok(self.mod.post(action, {'action': 'show', 'reason': 'cannot restore'}), 409)
         self.assertEqual(self.ok(self.guest.get(route))['body'], 'Post remains')
         self.assertEqual(len(self.ok(self.guest.get(route))['attachments']), 1)

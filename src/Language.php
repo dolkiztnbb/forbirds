@@ -7,6 +7,10 @@ namespace ForBirds;
 final class Language
 {
     private const EN = [
+        'Некорректный состав ленты.' => 'Invalid feed expansion.',
+        'Для анимированных превью включите PHP Imagick с поддержкой WebP.' => 'Enable PHP Imagick with WebP support for animated previews.',
+        'Анимация превышает лимит кадров или памяти.' => 'The animation exceeds the frame or memory limit.',
+        'Некорректный формат превью.' => 'Invalid preview format.',
         'Некорректный ключ отправки.' => 'Invalid message request key.',
         'Этот ключ отправки уже использован.' => 'This message request key has already been used.',
         'Некорректные параметры поиска пользователей.' => 'Invalid people search parameters.',

@@ -119,7 +119,16 @@ const { chromium } = require('playwright-core');
     await normal.setViewportSize({ width: 390, height: 844 });
     assert.equal(await normal.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await normal.locator('#language-switch').click();
-    await normal.getByRole('button', { name: 'Найти пользователей', exact: true }).waitFor();
+    try { await normal.getByRole('button', { name: 'Найти пользователей', exact: true }).waitFor(); }
+    catch (error) {
+      console.error('Language switch diagnostics:', await normal.evaluate(() => ({
+        lang: document.documentElement.lang, saved: localStorage.getItem('forbirds-language'),
+        switcher: document.querySelector('#language-switch')?.textContent,
+        notice: document.querySelector('#notice')?.textContent,
+        buttons: [...document.querySelectorAll('#community-content button')].map(b => b.textContent),
+      })), { errors, dialogs });
+      throw error;
+    }
     assert.deepEqual(dialogs, []);
     assert.deepEqual(errors, []);
     console.log('Community directory, profile entry, private messaging, reports/consent, staff workflow, privacy, blocks, archive, RU/EN and mobile: OK');

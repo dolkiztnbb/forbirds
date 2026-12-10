@@ -44,7 +44,7 @@ jobs:
         if: failure()
         run: |
           python3 - <<'PYTHON'
-          import os
+          import os, re
           from pathlib import Path
           log = Path(os.environ['RUNNER_TEMP']) / 'forbirds-tests.log'
           if log.exists():
@@ -55,6 +55,10 @@ jobs:
               details = details[-28000:]
               with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
                   summary.write('## Integration test failure details\n\n```text\n' + details + '\n```\n')
-              escaped = details.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-              print('::error title=Integration test failures::' + escaped)
+              blocks = re.split(r'\n={20,}\n', details)
+              for i, block in enumerate(blocks):
+                  if not block.strip():
+                      continue
+                  escaped = block.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+                  print(f'::error title=Integration test failure {i + 1}::' + escaped)
           PYTHON

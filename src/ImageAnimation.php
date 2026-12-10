@@ -125,12 +125,15 @@ final class ImageAnimation
         // ImageMagick allocations are outside PHP memory_limit. Do not allow disk spill or threads.
         $limits = [\Imagick::RESOURCETYPE_MEMORY => 64 * 1024 * 1024,
             \Imagick::RESOURCETYPE_MAP => 64 * 1024 * 1024, \Imagick::RESOURCETYPE_DISK => 0,
-            \Imagick::RESOURCETYPE_THREAD => 1, \Imagick::RESOURCETYPE_TIME => 10];
+            \Imagick::RESOURCETYPE_THREAD => 1];
+        // ImageMagick TIME is process-global, not a per-operation stopwatch. Lowering it
+        // in a persistent PHP worker can poison later requests after its deadline.
+        // Keep the operator time policy; bound work through pixels/frames and one thread.
         $previous = [];
         try {
             foreach ($limits as $type => $value) {
                 $previous[$type] = \Imagick::getResourceLimit($type);
-                $unlimited = $previous[$type] < 0 || ($type === \Imagick::RESOURCETYPE_TIME && $previous[$type] === 0);
+                $unlimited = $previous[$type] < 0;
                 \Imagick::setResourceLimit($type, $unlimited ? $value : min($previous[$type], $value));
             }
             return $work();
@@ -191,7 +194,11 @@ final class ImageAnimation
                         $delays[count($delays) - 1] += $delay;
                         $encoded->setImageDelay((int) round(end($delays) / 10));
                     } else {
-                        $encoded->addImage($frame);
+                        // foreach yields a cursor over the WHOLE coalesced wand. MagickAddImage
+                        // clones its image list, not just the cursor's current frame.
+                        $single = $frame->getImage();
+                        try { $encoded->addImage($single); }
+                        finally { $single->clear(); }
                         $delays[] = $delay;
                     }
                     $previous = $signature;

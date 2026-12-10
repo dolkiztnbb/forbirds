@@ -116,6 +116,7 @@ const { chromium } = require('playwright-core');
     await normal.getByRole('button', { name: 'Cancel', exact: true }).click();
     await normal.goto(base + '/community.html?view=people');
     await normal.locator('.person-card').first().waitFor();
+    await normal.getByRole('button', { name: 'Find people', exact: true }).waitFor();
     await normal.setViewportSize({ width: 390, height: 844 });
     assert.equal(await normal.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await normal.locator('#language-switch').click();
